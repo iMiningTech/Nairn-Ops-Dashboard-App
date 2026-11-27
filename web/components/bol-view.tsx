@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Printer, X, FileText, AlertTriangle, RotateCcw, PenLine } from "lucide-react";
-import { api, type InventoryItem, type Transaction, type IssuedBol, type Signature } from "@/lib/api";
+import { Printer, X, FileText, AlertTriangle, RotateCcw, PenLine, Ban, Undo2 } from "lucide-react";
+import { api, type InventoryItem, type Transaction, type IssuedBol, type Signature, type ReturnDismissal } from "@/lib/api";
 import { buildBol, draftBolNumber, type Bol, type BolLine } from "@/lib/bol";
 import { Card, CardBody, Stat } from "@/components/ui";
 import { fmtNum, fmtDate, fmtTime } from "@/lib/utils";
@@ -40,8 +40,24 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
   }, [txns]);
   const soldOn = (i: InventoryItem) => soldAt.get(i.qr) || i.last_updated_at;
 
-  const eligible = useMemo(() => items.filter((i) => i.status === "Sold")
-    .sort((a, b) => (Date.parse(soldOn(b) || "") || 0) - (Date.parse(soldOn(a) || "") || 0)), [items, soldAt]); // eslint-disable-line
+  // "Removed from list" dismissals — a Sold box a manager took off the BOL list
+  // (e.g. legacy junk never actually shipped). Reuses the same store as the
+  // Returns tab's "not a return"; a box reappears if it's re-sold later.
+  const [dismissals, setDismissals] = useState<ReturnDismissal[]>([]);
+  const loadDismissals = () => api.returnDismissals().then((r) => setDismissals(r.items)).catch(() => {});
+  useEffect(() => { loadDismissals(); }, []);
+  const dismissedMap = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const d of dismissals) m.set(d.qr, Math.max(m.get(d.qr) || 0, Date.parse(d.return_ts || "") || 0));
+    return m;
+  }, [dismissals]);
+
+  const eligible = useMemo(() => items.filter((i) => {
+    if (i.status !== "Sold") return false;
+    const dz = dismissedMap.get(i.qr);                 // removed from the list?
+    if (dz != null && (Date.parse(soldOn(i) || "") || 0) <= dz) return false;
+    return true;
+  }).sort((a, b) => (Date.parse(soldOn(b) || "") || 0) - (Date.parse(soldOn(a) || "") || 0)), [items, soldAt, dismissedMap]); // eslint-disable-line
   const groups = useMemo(() => {
     const m = new Map<string, InventoryItem[]>();
     for (const i of eligible) { const k = i.customer || "(no customer)"; if (!m.has(k)) m.set(k, []); m.get(k)!.push(i); }
@@ -67,6 +83,36 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
     for (const b of history) b.box_qrs.split(",").map((s) => s.trim()).filter(Boolean).forEach((qr) => m.set(qr, b.bol_no));
     return m;
   }, [history]);
+
+  const [dismissing, setDismissing] = useState(false);
+  async function removeFromList(boxes: InventoryItem[]) {
+    if (!boxes.length) return;
+    const reason = window.prompt(
+      `Remove ${boxes.length} box(es) from the BOL list? They stop showing here as set-aside stock. Nothing on the box or the log changes, and if a box is re-sold later it comes back. Reason (optional):`,
+      "legacy / not shipping",
+    );
+    if (reason === null) return;
+    let by = "dashboard";
+    try { by = localStorage.getItem("nairn_editor") || "dashboard"; } catch { /* ignore */ }
+    setDismissing(true);
+    try {
+      await api.dismissReturn(boxes.map((b) => ({ qr: b.qr, return_ts: soldOn(b) || "" })), by, `BOL list: ${reason}`);
+      setSel((s) => { const n = new Set(s); boxes.forEach((b) => n.delete(b.qr)); return n; });
+      loadDismissals();
+    } catch (e) { window.alert(e instanceof Error ? e.message : String(e)); }
+    finally { setDismissing(false); }
+  }
+  async function restoreToList(qrs: string[]) {
+    setDismissing(true);
+    try { await api.undismissReturn(qrs); loadDismissals(); }
+    catch (e) { window.alert(e instanceof Error ? e.message : String(e)); }
+    finally { setDismissing(false); }
+  }
+  // Dismissed boxes that are still Sold (so "restore" would bring them back here).
+  const removedBoxes = useMemo(
+    () => items.filter((i) => i.status === "Sold" && dismissedMap.has(i.qr) && (Date.parse(soldOn(i) || "") || 0) <= (dismissedMap.get(i.qr) || 0)),
+    [items, dismissedMap], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   // Captured receiver signatures (Signatures tab), looked up by PO number.
   const [signatures, setSignatures] = useState<Signature[]>([]);
@@ -406,11 +452,19 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
                   </label>
                   {poGroups.map(({ po, bs }) => (
                     <div key={po}>
-                      <label className="flex cursor-pointer items-center gap-2 border-b border-border bg-bg/50 px-3 py-1.5 pl-5 text-xs font-medium text-fg">
-                        <input type="checkbox" checked={bs.every((b) => sel.has(b.qr))} onChange={() => toggleGroup(bs)} />
-                        <span className={po === "(no PO)" ? "text-warn" : "text-accent"}>PO {po}</span>
-                        <span className="font-normal text-muted">· {bs.length} box(es) · {fmtNum(bs.reduce((s, b) => s + b.original_quantity, 0))} u</span>
-                      </label>
+                      <div className="flex items-center gap-2 border-b border-border bg-bg/50 px-3 py-1.5 pl-5 text-xs font-medium text-fg">
+                        <label className="flex flex-1 cursor-pointer items-center gap-2">
+                          <input type="checkbox" checked={bs.every((b) => sel.has(b.qr))} onChange={() => toggleGroup(bs)} />
+                          <span className={po === "(no PO)" ? "text-warn" : "text-accent"}>PO {po}</span>
+                          <span className="font-normal text-muted">· {bs.length} box(es) · {fmtNum(bs.reduce((s, b) => s + b.original_quantity, 0))} u</span>
+                        </label>
+                        {api.bolEnabled && (
+                          <button onClick={() => removeFromList(bs)} disabled={dismissing} title="Remove this PO cluster from the BOL list"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border px-2 py-0.5 font-normal text-muted hover:border-danger hover:text-danger disabled:opacity-50">
+                            <Ban size={12} /> Remove
+                          </button>
+                        )}
+                      </div>
                       <div className="divide-y divide-border">
                         {bs.map((b) => {
                           const used = usedQr.get(b.qr);
@@ -422,6 +476,11 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
                               <span className="w-32 shrink-0 text-right text-xs text-muted" title="Marked Sold / set aside">{fmtTime(soldOn(b))}</span>
                               <span className="w-16 shrink-0 text-right tabular-nums text-muted">{fmtNum(b.original_quantity)} u</span>
                               <span className="hidden w-28 shrink-0 truncate text-right text-xs text-muted sm:inline">{b.qr}</span>
+                              {api.bolEnabled && (
+                                <button onClick={(e) => { e.preventDefault(); e.stopPropagation(); removeFromList([b]); }} disabled={dismissing}
+                                  title="Remove this box from the BOL list"
+                                  className="shrink-0 rounded p-0.5 text-muted hover:text-danger disabled:opacity-50"><Ban size={13} /></button>
+                              )}
                             </label>
                           );
                         })}
@@ -432,6 +491,22 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
                 );
               })}
             </div>
+          )}
+          {removedBoxes.length > 0 && (
+            <details className="mt-3 rounded-xl border border-border">
+              <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-muted">
+                <Ban size={12} className="mb-0.5 mr-1 inline" /> Removed from list ({removedBoxes.length}) — click to review / restore
+              </summary>
+              <div className="max-h-48 divide-y divide-border overflow-auto border-t border-border">
+                {removedBoxes.map((b) => (
+                  <div key={b.qr} className="flex items-center gap-2 px-3 py-1.5 text-xs">
+                    <span className="flex-1 truncate text-muted">{b.description || b.qr} <span className="font-mono">· {b.qr}</span></span>
+                    <button onClick={() => restoreToList([b.qr])} disabled={dismissing}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border px-2 py-0.5 hover:bg-bg disabled:opacity-50"><Undo2 size={12} /> Restore</button>
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
         </CardBody></Card>
 
