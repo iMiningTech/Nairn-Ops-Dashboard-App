@@ -318,9 +318,27 @@ export function inventoryMatrix(items: InventoryItem[], finishedGoods: boolean, 
     (finishedGoods ? i.type === "FINISHED_GOOD" : i.type !== "FINISHED_GOOD") &&
     canonRoom(i.current_location) !== undefined);
 
+  // A raw-material description that's supplied by two genuinely different makers
+  // (e.g. "Detonator - Electronic - Copper Shell" from both Maxam and BME SA) is
+  // really two different items and must be separate lines. Split such a
+  // description by manufacturer — but only when it has 2+ distinct NON-BLANK
+  // manufacturers, so descriptions that merely have some blank-manufacturer rows
+  // (missing metadata, e.g. a few 500ms boxes) stay on one line instead of
+  // fragmenting into a real row + a "(blank)" row.
+  const makersByDesc = new Map<string, Set<string>>();
+  if (!finishedGoods) {
+    for (const i of sel) {
+      const mk = i.manufacturer.trim();
+      if (!mk) continue;
+      const d = i.description || "(no description)";
+      (makersByDesc.get(d) ?? makersByDesc.set(d, new Set()).get(d)!).add(mk);
+    }
+  }
+  const splitByMaker = (d: string) => (makersByDesc.get(d)?.size || 0) >= 2;
+
   // Finished goods split each description by DG packaging class, so e.g. 1.4S and
   // 1.1B of the same variant are separate lines and never share a total. Raw
-  // materials stay merged on description alone (no class split requested there).
+  // materials merge on description, except the multi-maker split above.
   type Group = { description: string; packaging_class: string; family: string | null; cells: Map<string, number> };
   const byKey = new Map<string, Group>();
   const colTotal = new Map<string, number>();
@@ -328,9 +346,12 @@ export function inventoryMatrix(items: InventoryItem[], finishedGoods: boolean, 
     const room = canonRoom(i.current_location)!;
     const desc = i.description || "(no description)";
     const cls = finishedGoods ? i.packaging_class.trim() : "";
-    const key = finishedGoods ? `${desc}|||${cls}` : desc;
+    // For a split-worthy raw-material description, tag the line with its maker.
+    const maker = (!finishedGoods && splitByMaker(desc)) ? (i.manufacturer.trim() || "(unspecified maker)") : "";
+    const display = maker ? `${desc} — ${maker}` : desc;
+    const key = finishedGoods ? `${desc}|||${cls}` : (maker ? `${desc}|||${maker}` : desc);
     let g = byKey.get(key);
-    if (!g) { g = { description: desc, packaging_class: cls, family: finishedGoods ? prodFamily(i) : null, cells: new Map() }; byKey.set(key, g); }
+    if (!g) { g = { description: display, packaging_class: cls, family: finishedGoods ? prodFamily(i) : null, cells: new Map() }; byKey.set(key, g); }
     g.cells.set(room, (g.cells.get(room) || 0) + i.current_quantity);
     colTotal.set(room, (colTotal.get(room) || 0) + i.current_quantity);
   }
