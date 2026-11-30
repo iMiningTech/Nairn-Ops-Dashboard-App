@@ -46,6 +46,7 @@ export type InventoryItem = {
   weight_kg: number;
   machine: string;              // ViperDet | Axxis | …
   manufacturer: string;
+  mfr_part_no: string;          // Mfr_Part_No — splits a shared description into its real variants
   customer: string;
   po_number: string;
   sale_status: string;
@@ -481,6 +482,7 @@ function mapInventoryRow(r: Record<string, string>): InventoryItem {
     weight_kg: toNum(r["WeightKg"]),
     machine: r["Machine"] ?? "",
     manufacturer: r["Manufacturer"] ?? "",
+    mfr_part_no: r["Mfr_Part_No"] ?? "",
     customer: r["Customer"] ?? "",
     po_number: r["PO_Number"] ?? "",
     sale_status: r["Sale_Status"] ?? "",

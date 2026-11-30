@@ -744,6 +744,7 @@ function mapInventory_(r) {
     weight_kg: num_(r['WeightKg']),
     machine: str_(r['Machine']),
     manufacturer: str_(r['Manufacturer']),
+    mfr_part_no: str_(r['Mfr_Part_No']),
     customer: str_(r['Customer']),
     po_number: str_(r['PO_Number']),
     sale_status: str_(r['Sale_Status']),

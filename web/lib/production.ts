@@ -318,32 +318,32 @@ export function inventoryMatrix(items: InventoryItem[], finishedGoods: boolean, 
     (finishedGoods ? i.type === "FINISHED_GOOD" : i.type !== "FINISHED_GOOD") &&
     canonRoom(i.current_location) !== undefined);
 
-  // A raw-material description that's supplied by two genuinely different makers
-  // (e.g. "Detonator - Electronic - Copper Shell" from both Maxam and BME SA) is
-  // really two different items and must be separate lines. Split such a
-  // description by manufacturer — but only when it has 2+ distinct NON-BLANK
-  // manufacturers, so descriptions that merely have some blank-manufacturer rows
-  // (missing metadata, e.g. a few 500ms boxes) stay on one line instead of
-  // fragmenting into a real row + a "(blank)" row.
-  const makersByDesc = new Map<string, Set<string>>();
+  // A raw-material description can cover two genuinely different variants
+  // (e.g. "Detonator - Electronic - Copper Shell" is both "Copper Shell 1.4S" and
+  // "Riotronic X Inst.") that are really separate items and must be separate
+  // lines. Split such a description by its manufacturer part number (Mfr_Part_No)
+  // — but only when it carries 2+ distinct NON-BLANK part numbers, so descriptions
+  // that merely have a few rows with a blank part number (missing metadata) stay
+  // on one line instead of fragmenting into a real row + a "(blank)" row.
+  const partsByDesc = new Map<string, Set<string>>();
   if (!finishedGoods) {
     for (const i of sel) {
-      const mk = i.manufacturer.trim();
-      if (!mk) continue;
+      const p = i.mfr_part_no.trim();
+      if (!p) continue;
       const d = i.description || "(no description)";
-      (makersByDesc.get(d) ?? makersByDesc.set(d, new Set()).get(d)!).add(mk);
+      (partsByDesc.get(d) ?? partsByDesc.set(d, new Set()).get(d)!).add(p);
     }
   }
-  const splitByMaker = (d: string) => (makersByDesc.get(d)?.size || 0) >= 2;
+  const splitByPart = (d: string) => (partsByDesc.get(d)?.size || 0) >= 2;
 
-  // On a split description, rows with no manufacturer are a shared component-room
-  // pool that would otherwise read as its own "(unspecified maker)" line. Where we
-  // know which variant that pool actually is, fold it onto that maker's line.
-  // Copper Shell's Component-Room pool is Maxam's Riotronic X Inst.; the pool is
-  // an amalgamation today and this mapping will need revisiting if it ever mixes
-  // makers.
-  const POOL_MAKER: Record<string, string> = {
-    "Detonator - Electronic - Copper Shell": "Maxam",
+  // On a split description, rows with no part number are a shared component-room
+  // pool that would otherwise read as its own "(unspecified part)" line. Where we
+  // know which variant that pool actually is, fold it onto that part's line.
+  // Copper Shell's Component-Room pool is the Riotronic X Inst.; the pool is an
+  // amalgamation today and this mapping will need revisiting if it ever mixes
+  // variants.
+  const POOL_PART: Record<string, string> = {
+    "Detonator - Electronic - Copper Shell": "Riotronic X Inst.",
   };
 
   // Finished goods split each description by DG packaging class, so e.g. 1.4S and
@@ -356,10 +356,10 @@ export function inventoryMatrix(items: InventoryItem[], finishedGoods: boolean, 
     const room = canonRoom(i.current_location)!;
     const desc = i.description || "(no description)";
     const cls = finishedGoods ? i.packaging_class.trim() : "";
-    // For a split-worthy raw-material description, tag the line with its maker.
-    const maker = (!finishedGoods && splitByMaker(desc)) ? (i.manufacturer.trim() || POOL_MAKER[desc] || "(unspecified maker)") : "";
-    const display = maker ? `${desc} — ${maker}` : desc;
-    const key = finishedGoods ? `${desc}|||${cls}` : (maker ? `${desc}|||${maker}` : desc);
+    // For a split-worthy raw-material description, tag the line with its part no.
+    const part = (!finishedGoods && splitByPart(desc)) ? (i.mfr_part_no.trim() || POOL_PART[desc] || "(unspecified part)") : "";
+    const display = part ? `${desc} — ${part}` : desc;
+    const key = finishedGoods ? `${desc}|||${cls}` : (part ? `${desc}|||${part}` : desc);
     let g = byKey.get(key);
     if (!g) { g = { description: display, packaging_class: cls, family: finishedGoods ? prodFamily(i) : null, cells: new Map() }; byKey.set(key, g); }
     g.cells.set(room, (g.cells.get(room) || 0) + i.current_quantity);
