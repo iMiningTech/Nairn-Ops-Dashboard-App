@@ -336,6 +336,16 @@ export function inventoryMatrix(items: InventoryItem[], finishedGoods: boolean, 
   }
   const splitByMaker = (d: string) => (makersByDesc.get(d)?.size || 0) >= 2;
 
+  // On a split description, rows with no manufacturer are a shared component-room
+  // pool that would otherwise read as its own "(unspecified maker)" line. Where we
+  // know which variant that pool actually is, fold it onto that maker's line.
+  // Copper Shell's Component-Room pool is Maxam's Riotronic X Inst.; the pool is
+  // an amalgamation today and this mapping will need revisiting if it ever mixes
+  // makers.
+  const POOL_MAKER: Record<string, string> = {
+    "Detonator - Electronic - Copper Shell": "Maxam",
+  };
+
   // Finished goods split each description by DG packaging class, so e.g. 1.4S and
   // 1.1B of the same variant are separate lines and never share a total. Raw
   // materials merge on description, except the multi-maker split above.
@@ -347,7 +357,7 @@ export function inventoryMatrix(items: InventoryItem[], finishedGoods: boolean, 
     const desc = i.description || "(no description)";
     const cls = finishedGoods ? i.packaging_class.trim() : "";
     // For a split-worthy raw-material description, tag the line with its maker.
-    const maker = (!finishedGoods && splitByMaker(desc)) ? (i.manufacturer.trim() || "(unspecified maker)") : "";
+    const maker = (!finishedGoods && splitByMaker(desc)) ? (i.manufacturer.trim() || POOL_MAKER[desc] || "(unspecified maker)") : "";
     const display = maker ? `${desc} — ${maker}` : desc;
     const key = finishedGoods ? `${desc}|||${cls}` : (maker ? `${desc}|||${maker}` : desc);
     let g = byKey.get(key);
