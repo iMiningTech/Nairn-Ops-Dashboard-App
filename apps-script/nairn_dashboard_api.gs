@@ -253,6 +253,43 @@ function createSnapshot_(b) {
         String(v(row, 'Customer')), String(v(row, 'PO_Number'))
       ]);
     }
+
+    // Holding bays (parked assemblies) live in a SEPARATE tab (Holding_Contents),
+    // invisible to Inventory_Master but real on-site stock: components already
+    // consumed from the pools and not yet boxed as finished goods. Without them the
+    // month-end anchor is blind to held caps/shells — exactly what broke the Nov
+    // reconciliation. Fold each held row into the frozen detail (and the total) so
+    // the snapshot is a complete picture: on-hand + pools + held. Mapped into the
+    // fixed detail schema: Type 'HOLDING', bay as Current_Location, line as
+    // Current_Sub_Location, Status 'Held'.
+    var hold = ss.getSheetByName('Holding_Contents');
+    var holdQty = 0, holdCount = 0;
+    if (hold) {
+      var hdata = hold.getDataRange().getValues();
+      if (hdata.length > 1) {
+        var hhead = hdata[0].map(function (h) { return String(h).trim(); });
+        var hidx = {}; hhead.forEach(function (h, i) { hidx[h] = i; });
+        var hv = function (row, name) { var i = hidx[name]; return (i == null || i < 0) ? '' : row[i]; };
+        for (var j = 1; j < hdata.length; j++) {
+          var hrow = hdata[j];
+          var hitem = String(hv(hrow, 'Item_Description') || '').trim();
+          if (!hitem) continue;
+          var hq = Number(String(hv(hrow, 'Quantity')).replace(/[, ]/g, '')) || 0;
+          var bay = String(hv(hrow, 'Holding_QR') || '').trim();
+          var qid = String(hv(hrow, 'Entry_ID') || '').trim() || (bay + '#' + j);
+          holdQty += hq; holdCount++;
+          detail.push([
+            qid, hitem, 'HOLDING', '',
+            hq, hq,
+            bay || 'Holding Bay', String(hv(hrow, 'Production_Line') || '').trim(), 'Held',
+            '', '', '', '', ''
+          ]);
+        }
+      }
+    }
+    if (holdQty) classBreak['Holding'] = (classBreak['Holding'] || 0) + holdQty;
+    totalQty += holdQty;
+
     // Sort by QR so the serialisation (and its hash) is deterministic.
     detail.sort(function (a, b) { return String(a[0]).localeCompare(String(b[0])); });
 
@@ -279,11 +316,11 @@ function createSnapshot_(b) {
     try { dsh.protect().setDescription('Immutable inventory snapshot ' + id).setWarningOnly(true); } catch (e) {}
 
     man.appendRow([id, period, Utilities.formatDate(now, tz, 'M/d/yyyy H:mm:ss'), capturedBy,
-      reconciled ? 'TRUE' : 'FALSE', trigger, 'Active on-site (all types)', detail.length, totalQty,
+      reconciled ? 'TRUE' : 'FALSE', trigger, 'Active on-site + holding bays (all types)', detail.length, totalQty,
       JSON.stringify(classBreak), detailTab, sha, prevChain, chain]);
 
     return { snapshot_id: id, period: period, detail_tab: detailTab, item_count: detail.length,
-      total_quantity: totalQty, sha256: sha, reconciled: reconciled };
+      total_quantity: totalQty, holding_quantity: holdQty, holding_count: holdCount, sha256: sha, reconciled: reconciled };
   } finally {
     lock.releaseLock();
   }
