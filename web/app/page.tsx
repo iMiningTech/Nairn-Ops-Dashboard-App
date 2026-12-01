@@ -17,6 +17,8 @@ import {
   type DateRange,
 } from "@/lib/pools";
 import { explosivesBalance, componentDailyLedger, type ClassBalance, type ComponentBalance, type BalanceClass, type DayLedger } from "@/lib/explosivesBalance";
+import { capRecon, capDailyTrace, holdingFlows, capKey, HOLDING_STALE_DAYS } from "@/lib/capRecon";
+import { indexReceived } from "@/lib/received";
 import {
   todaysRecords, productionByDay, printedOn, movedToMagazinesOn,
   lowStock, shiftTimeline, lastT1Destruction, startDeadtimeByDay, monthTotals,
@@ -2459,6 +2461,235 @@ function MatrixTable({ data, familyColours, maxH = "38rem" }: { data: MatrixResu
   );
 }
 
+// ── Weekly / monthly cap reconciliation ──────────────────────────────────────
+// Top of the Reconciliation tab. A mass balance per cap/shell for a selected week
+// or month, folding in the holding bays — built to catch a variance the week it
+// happens. Caps must balance to zero (no tolerance). See lib/capRecon.ts.
+type CapPeriodKind = "this-month" | "last-month" | "this-week" | "last-week" | "custom";
+
+const keyToUTC = (key: string) => new Date(`${key}T00:00:00Z`);
+const utcToKey = (d: Date) => d.toISOString().slice(0, 10);
+function addDaysKey(key: string, n: number): string { const d = keyToUTC(key); d.setUTCDate(d.getUTCDate() + n); return utcToKey(d); }
+function mondayOfWeek(key: string): string { const d = keyToUTC(key); const dow = d.getUTCDay(); return addDaysKey(key, -(dow === 0 ? 6 : dow - 1)); }
+
+function capPeriodRange(kind: CapPeriodKind, cFrom: string, cTo: string, today: string): { from: string; to: string; label: string } {
+  const ym = today.slice(0, 7);
+  if (kind === "this-month") return { from: `${ym}-01`, to: today, label: `This month (${shortDay(`${ym}-01`)}–${shortDay(today)})` };
+  if (kind === "last-month") {
+    const [y, m] = ym.split("-").map(Number);
+    const lm = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+    const days = new Date(Date.UTC(Number(lm.slice(0, 4)), Number(lm.slice(5)) , 0)).getUTCDate();
+    return { from: `${lm}-01`, to: `${lm}-${String(days).padStart(2, "0")}`, label: `Last month (${new Date(`${lm}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" })})` };
+  }
+  if (kind === "this-week") { const mon = mondayOfWeek(today); return { from: mon, to: today, label: `This week (${shortDay(mon)}–${shortDay(today)})` }; }
+  if (kind === "last-week") { const mon = addDaysKey(mondayOfWeek(today), -7); const sun = addDaysKey(mon, 6); return { from: mon, to: sun, label: `Last week (${shortDay(mon)}–${shortDay(sun)})` }; }
+  const from = cFrom <= cTo ? cFrom : cTo, to = cFrom <= cTo ? cTo : cFrom;
+  return { from, to, label: `${shortDay(from)}–${shortDay(to)}` };
+}
+
+const vcls = (v: number | null) => (v == null ? "text-muted" : Math.abs(v) <= 0.5 ? "text-ok" : Math.abs(v) >= 50 ? "text-danger font-semibold" : "text-warn font-semibold");
+
+function CapReconPanel({ items, txns, contents }: { items: InventoryItem[]; txns: Transaction[]; contents: BatchContent[] }) {
+  const today = todayKey();
+  const [holding, setHolding] = useState<HoldingContent[]>([]);
+  useEffect(() => { api.holdingContents().then((r) => setHolding(r.items)).catch(() => {}); }, []);
+
+  const [kind, setKind] = useState<CapPeriodKind>("this-month");
+  const [cFrom, setCFrom] = useState(dayKeyOffset(-28));
+  const [cTo, setCTo] = useState(today);
+  const { from, to, label } = capPeriodRange(kind, cFrom, cTo, today);
+  const range = useMemo(() => ({ from, to }), [from, to]);
+
+  const recvIdx = useMemo(() => indexReceived(items, txns, { type: "RAW_MATERIAL" }), [items, txns]);
+  const received = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const d of recvIdx.days) {
+      if (d.day < from || d.day > to) continue;
+      const day = recvIdx.byDay.get(d.day);
+      if (!day) continue;
+      for (const r of day.rows) m.set(capKey(r.description), (m.get(capKey(r.description)) || 0) + r.quantity);
+    }
+    return m;
+  }, [recvIdx, from, to]);
+
+  const recon = useMemo(() => capRecon(items, txns, contents, holding, received, range, today), [items, txns, contents, holding, received, range, today]);
+  const hf = useMemo(() => holdingFlows(holding, range, today), [holding, range, today]);
+
+  const [selCap, setSelCap] = useState("");
+  useEffect(() => {
+    if (selCap && recon.rows.some((r) => r.desc === selCap)) return;
+    const first = recon.rows.find((r) => r.status === "variance") || recon.rows[0];
+    setSelCap(first ? first.desc : "");
+  }, [recon.rows]); // eslint-disable-line react-hooks/exhaustive-deps
+  const trace = useMemo(() => (selCap ? capDailyTrace(items, txns, contents, holding, selCap, range) : []), [selCap, items, txns, contents, holding, range]);
+
+  const staleHeld = hf.rows.filter((r) => r.ageDays > HOLDING_STALE_DAYS);
+
+  function exportCsv() {
+    const head = ["Item", "Financial no.", "Opening", "Received", "Production", "Destruction", "Holding (net)", "Expected", "On-hand", "Variance", "Status", "Flags"];
+    const lines = recon.rows.map((r) => [r.desc, r.financialNo, r.opening, r.received, r.production, r.destruction, r.holdingNet, r.expected, r.onHand ?? "", r.variance ?? "", r.status, r.flags.join("; ")]);
+    const csv = [head, ...lines].map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    const a = document.createElement("a"); a.href = url; a.download = `cap_recon_${from}_to_${to}.csv`; a.click(); URL.revokeObjectURL(url);
+  }
+
+  const n = (v: number | null, zero = "0") => (v == null ? "—" : Math.abs(v) < 0.5 ? zero : fmtNum(Math.round(v)));
+  const PERIODS: { k: CapPeriodKind; label: string }[] = [
+    { k: "this-week", label: "This week" }, { k: "last-week", label: "Last week" },
+    { k: "this-month", label: "This month" }, { k: "last-month", label: "Last month" }, { k: "custom", label: "Custom" },
+  ];
+
+  return (
+    <Card className={`border-t-4 ${recon.allBalanced ? "border-t-ok" : "border-t-danger"}`}><CardBody>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-sm font-semibold text-fg"><Scale size={18} className="text-accent" /> Cap reconciliation — {label}</div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {PERIODS.map((p) => (
+            <button key={p.k} onClick={() => setKind(p.k)}
+              className={`rounded-lg border px-2.5 py-1 text-xs ${kind === p.k ? "border-accent bg-accent/10 text-fg font-medium" : "border-border text-muted hover:bg-bg"}`}>{p.label}</button>
+          ))}
+          <button onClick={exportCsv} className="flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs hover:bg-bg"><Download size={13} /> CSV</button>
+        </div>
+      </div>
+      {kind === "custom" && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted">
+          <span>From</span><input type="date" value={cFrom} max={today} onChange={(e) => e.target.value && setCFrom(e.target.value)} className="rounded-lg border border-border bg-bg px-2 py-1 outline-none focus:border-accent" />
+          <span>to</span><input type="date" value={cTo} max={today} onChange={(e) => e.target.value && setCTo(e.target.value)} className="rounded-lg border border-border bg-bg px-2 py-1 outline-none focus:border-accent" />
+        </div>
+      )}
+
+      {/* Summary strip */}
+      <div className={`mb-3 grid grid-cols-2 gap-3 rounded-xl border p-3 lg:grid-cols-4 ${recon.allBalanced ? "border-ok/40 bg-ok/5" : "border-danger/40 bg-danger/5"}`}>
+        <div><div className="text-xs text-muted">Caps in scope</div><div className="text-xl font-semibold tabular-nums text-fg">{recon.inScope}</div></div>
+        <div><div className="text-xs text-muted">Balanced</div><div className="text-xl font-semibold tabular-nums text-ok">{recon.balanced}</div></div>
+        <div><div className="text-xs text-muted">With variance</div><div className={`text-xl font-semibold tabular-nums ${recon.withVariance ? "text-danger" : "text-ok"}`}>{recon.withVariance}</div></div>
+        <div><div className="text-xs text-muted">Net variance</div><div className={`text-xl font-semibold tabular-nums ${Math.abs(recon.netVariance) <= 0.5 ? "text-ok" : "text-danger"}`}>{signed(Math.round(recon.netVariance))}</div></div>
+      </div>
+      {recon.allBalanced
+        ? <div className="mb-3 flex items-center gap-2 text-sm font-medium text-ok"><CheckCircle2 size={16} /> Every cap balances for {label}.</div>
+        : <div className="mb-3 flex items-center gap-2 text-sm font-medium text-danger"><AlertTriangle size={16} /> {recon.withVariance} cap(s) out of balance — zero tolerance. Click a row to trace the day it entered.</div>}
+
+      {/* Recon table */}
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[60rem] text-sm">
+          <thead className="text-left text-xs uppercase tracking-wide text-muted">
+            <tr className="border-b border-border">
+              <th className="py-1.5 pr-2 font-medium">Item</th>
+              <th className="px-2 py-1.5 text-right font-medium">Opening</th>
+              <th className="px-2 py-1.5 text-right font-medium">Received</th>
+              <th className="px-2 py-1.5 text-right font-medium">Production</th>
+              <th className="px-2 py-1.5 text-right font-medium">Destruction</th>
+              <th className="px-2 py-1.5 text-right font-medium" title="Components parked in the holding bays this period (BOM-converted)">Holding (net)</th>
+              <th className="px-2 py-1.5 text-right font-medium">Expected</th>
+              <th className="px-2 py-1.5 text-right font-medium">On-hand</th>
+              <th className="px-2 py-1.5 text-right font-medium">Variance</th>
+              <th className="px-2 py-1.5 font-medium">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {recon.rows.map((r) => (
+              <tr key={r.desc} onClick={() => setSelCap(r.desc)}
+                className={`cursor-pointer border-b border-border/60 last:border-0 hover:bg-bg/60 ${selCap === r.desc ? "bg-accent/5" : ""}`}>
+                <td className="py-1.5 pr-2"><div className="text-fg">{r.desc.replace(/^Detonator - /, "")}</div><div className="font-mono text-[10px] text-muted">{r.financialNo || "—"}</div></td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{n(r.opening)}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{n(r.received, "—")}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{n(r.production, "—")}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{n(r.destruction, "—")}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{r.holdingNet ? n(r.holdingNet) : "—"}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{n(r.expected)}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{n(r.onHand)}</td>
+                <td className={`px-2 py-1.5 text-right tabular-nums ${vcls(r.variance)}`}>{r.variance == null ? "—" : signed(Math.round(r.variance))}</td>
+                <td className="px-2 py-1.5">{r.status === "balanced"
+                  ? <span className="rounded border border-ok/40 bg-ok/10 px-1.5 py-0.5 text-[10px] font-medium text-ok">Balanced</span>
+                  : <span className="rounded border border-danger/40 bg-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-danger" title={r.flags.join(" · ")}>Variance</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Holding bay panel */}
+      <div className="mt-4 rounded-xl border border-border p-3">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-fg"><Clock size={15} className="text-warn" /> Holding bays — parked assemblies (converted to components)</div>
+          <div className="text-xs text-muted">{hf.perBay.map((b) => `${b.bay.replace(/^HOLD-/, "")}: ${fmtNum(b.components)} comp`).join(" · ") || "empty"}{staleHeld.length ? ` · ${staleHeld.length} not signed out (>${HOLDING_STALE_DAYS}d)` : ""}</div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[46rem] text-xs">
+            <thead className="text-left uppercase tracking-wide text-muted">
+              <tr className="border-b border-border">
+                <th className="py-1 pr-2 font-medium">Bay</th><th className="px-2 py-1 font-medium">Parked</th>
+                <th className="px-2 py-1 font-medium">Item</th><th className="px-2 py-1 text-right font-medium">Qty</th>
+                <th className="px-2 py-1 font-medium">→ Components</th><th className="px-2 py-1 text-right font-medium">Age</th>
+                <th className="px-2 py-1 font-medium">By</th><th className="px-2 py-1 font-medium">Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {hf.rows.map((h, i) => (
+                <tr key={h.bay + i} className="border-b border-border/50 last:border-0">
+                  <td className="py-1 pr-2 text-muted">{h.bay.replace(/^HOLD-/, "")}</td>
+                  <td className="px-2 py-1 text-muted">{fmtDate(h.at)}</td>
+                  <td className="px-2 py-1 text-fg">{h.item}</td>
+                  <td className="px-2 py-1 text-right tabular-nums">{fmtNum(h.qty)}</td>
+                  <td className="px-2 py-1 text-muted">{h.mapped ? h.components.map((c) => `${fmtNum(c.qty)}× ${c.desc.replace(/^Detonator - /, "")}`).join(", ") : <span className="text-warn">unmapped</span>}</td>
+                  <td className={`px-2 py-1 text-right tabular-nums ${h.ageDays > HOLDING_STALE_DAYS ? "text-warn font-medium" : "text-muted"}`}>{h.ageDays}d</td>
+                  <td className="px-2 py-1 text-muted">{h.loggedBy || "—"}</td>
+                  <td className="px-2 py-1 text-muted">{h.notes || "—"}</td>
+                </tr>
+              ))}
+              {!hf.rows.length && <tr><td colSpan={8} className="py-3 text-center text-muted">No items in the holding bays.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Day-by-day trace */}
+      <div className="mt-4 rounded-xl border border-accent/30 p-3">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-semibold text-fg">Day-by-day trace{selCap ? ` — ${selCap.replace(/^Detonator - /, "")}` : ""}</div>
+          <select value={selCap} onChange={(e) => setSelCap(e.target.value)}
+            className="rounded-lg border border-border bg-bg px-2 py-1 text-sm outline-none focus:border-accent">
+            {recon.rows.map((r) => <option key={r.desc} value={r.desc}>{r.desc.replace(/^Detonator - /, "")}</option>)}
+          </select>
+        </div>
+        <div className="mb-2 text-xs text-muted">The day the <b className="text-fg">running</b> column moves is the day to investigate — it accumulates manual corrections and components newly parked (the two things that shouldn&apos;t happen silently).</div>
+        {!trace.length ? <div className="py-4 text-center text-sm text-muted">No movements for {selCap.replace(/^Detonator - /, "")} in {label}.</div> : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[46rem] text-xs">
+              <thead className="text-left uppercase tracking-wide text-muted">
+                <tr className="border-b border-border">
+                  <th className="py-1 pr-2 font-medium">Day</th><th className="px-2 py-1 text-right font-medium">Issued</th>
+                  <th className="px-2 py-1 text-right font-medium">Returned</th><th className="px-2 py-1 text-right font-medium">Production</th>
+                  <th className="px-2 py-1 text-right font-medium">Destruction</th><th className="px-2 py-1 text-right font-medium">Holding in</th>
+                  <th className="px-2 py-1 text-right font-medium">Corrections</th><th className="px-2 py-1 text-right font-medium">Running</th>
+                </tr>
+              </thead>
+              <tbody>
+                {trace.map((d) => (
+                  <tr key={d.day} className="border-b border-border/50 last:border-0">
+                    <td className="py-1 pr-2 text-fg">{shortDay(d.day)}</td>
+                    <td className="px-2 py-1 text-right tabular-nums text-muted">{d.issued ? fmtNum(Math.round(d.issued)) : "—"}</td>
+                    <td className="px-2 py-1 text-right tabular-nums text-muted">{d.returned ? fmtNum(Math.round(d.returned)) : "—"}</td>
+                    <td className="px-2 py-1 text-right tabular-nums text-muted">{d.production ? fmtNum(Math.round(d.production)) : "—"}</td>
+                    <td className="px-2 py-1 text-right tabular-nums text-muted">{d.destruction ? fmtNum(Math.round(d.destruction)) : "—"}</td>
+                    <td className="px-2 py-1 text-right tabular-nums text-warn">{d.holdingIn ? fmtNum(Math.round(d.holdingIn)) : "—"}</td>
+                    <td className={`px-2 py-1 text-right tabular-nums ${d.corrections ? "text-danger font-medium" : "text-muted"}`}>{d.corrections ? signed(Math.round(d.corrections)) : "—"}</td>
+                    <td className={`px-2 py-1 text-right tabular-nums ${Math.abs(d.running) > 0.5 ? "text-danger font-semibold" : "text-muted"}`}>{signed(Math.round(d.running))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-3 text-xs leading-relaxed text-muted">
+        <b className="text-fg">Mass balance:</b> Opening + Received − Production − Destruction − Holding(net) = Expected; Variance = On-hand − Expected (must be 0). Internal component-room→floor transfers aren&apos;t terms (they don&apos;t change the total). <b className="text-fg">Manual corrections are deliberately not a term</b> — a phantom correction pushes on-hand above Expected and shows as variance instead of hiding. Opening/On-hand are reconstructed from the log; the month-end snapshot is the locked anchor going forward. Riotronic X / Copper Shell 1.4S share one pool, so they reconcile as the combined shell (no part number on pools).
+      </div>
+    </CardBody></Card>
+  );
+}
+
 // ── Reconciliation ───────────────────────────────────────────────────────────
 // Month-end explosives balance — issued to production vs produced (finished
 // goods) + destroyed (NDT), per component, with the manual-adjustment audit
@@ -2489,6 +2720,8 @@ function ReconView({ items, txns, contents, range, rangeLabel }:
 
   return (
     <>
+      <CapReconPanel items={items} txns={txns} contents={contents} />
+
       <div className="text-sm text-muted">Explosives balance for <b className="text-fg">{rangeLabel}</b> — each component reconciled through the flow: issued to production → consumed into finished goods or destroyed (NDT). Figures per the transaction log + NDT batch contents.</div>
 
       {bal.flaggedCount > 0 ? (
