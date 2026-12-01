@@ -10,7 +10,7 @@
 // today for the in-progress month). Inventory sections are a live "as of now"
 // snapshot and are labelled as such.
 
-import type { InventoryItem, Transaction, User, DailyTarget, QcCheck, Decon, BatchContent, Ticket, TicketEvent, ShiftReport, IssuedBol, Signature, ReturnDismissal } from "@/lib/api";
+import type { InventoryItem, Transaction, User, DailyTarget, QcCheck, Decon, BatchContent, Ticket, TicketEvent, ShiftReport, IssuedBol, Signature, ReturnDismissal, HoldingContent } from "@/lib/api";
 import { indexReceived } from "@/lib/received";
 import { detectReturns, groupReturns } from "@/lib/returns";
 import { fmtNum, fmtMins, fmtClock, shortDay, fmtDate, fmtTime, dateKey } from "@/lib/utils";
@@ -40,6 +40,7 @@ export type ReportInput = {
   bols: IssuedBol[];
   signatures: Signature[];
   dismissals?: ReturnDismissal[];  // "not a return" marks, so the report matches the Returns tab
+  holding?: HoldingContent[];  // parked assemblies in the holding bays (live), for balancing
   month: string;               // "YYYY-MM"
   todayKey: string;            // site-local today, YYYY-MM-DD
   generatedAt?: string | null; // data freshness
@@ -119,6 +120,14 @@ export function buildMonthlyReport(inp: ReportInput): string {
     .filter((r) => { const k = dateKey(r.returnedAt || ""); return !!k && k >= from && k <= to; });
   const returnUnits = returnsMonth.reduce((s, r) => s + (r.item.current_quantity || 0), 0);
 
+  // Parked assemblies in the holding bays (live) — consumed components not yet
+  // boxed, so a real balancing input.
+  const held = (inp.holding ?? []).filter((h) => h.item);
+  const heldBays = new Map<string, HoldingContent[]>();
+  for (const h of held) { const k = h.holding_qr || "(unassigned)"; (heldBays.get(k) ?? heldBays.set(k, []).get(k)!).push(h); }
+  const heldUnits = held.reduce((s, h) => s + h.quantity, 0);
+  const bayLabel = (q: string) => q.replace(/^HOLD-/i, "") || "(unassigned)";
+
   P(`## 1. Executive summary`);
   P(mdTable(["Metric", "Value", "Detail"], [
     ["Production (units)", nf(tot.total), `best day ${prod.best.day ? shortDay(prod.best.day) : "—"} · ${sd.rows.length} production day(s)`],
@@ -129,6 +138,7 @@ export function buildMonthlyReport(inp: ReportInput): string {
     ["Avg time to resolve", fmtHours(tm.avgResolveHours), "closed tickets"],
     ["Raw materials received", `${nf(recvBoxes)} boxes`, `${nf(recvUnits)} units · ${recvDays.length} delivery day(s)`],
     ["Boxes returned", nf(returnsMonth.length), `${nf(returnUnits)} units back on site`],
+    ["Parked in holding bays", `${nf(heldUnits)} units`, `${nf(held.length)} held item(s) · ${nf(heldBays.size)} bay(s) — live`],
     ["Shift reports", nf(eosSum.count), `${eosSum.clean} clean · ${eosSum.flagged} flagged`],
   ], ["l", "r", "l"]));
   P();
@@ -391,6 +401,22 @@ export function buildMonthlyReport(inp: ReportInput): string {
   P(mdTable(["Description", "On hand", "Critical", "Location"],
     low.map((l) => [l.description, nf(l.quantity), nf(l.critical), l.location || "—"]),
     ["l", "r", "r", "l"]));
+
+  P(`### Holding bays — parked assemblies`);
+  P(`Produced assemblies parked off the floor (end-of-shift leftovers, failed/awaiting retest, staged for destruction) — components consumed but not yet boxed as finished goods. Live contents of both bays; needed to balance.`);
+  P(`${nf(held.length)} held item(s) across ${nf(heldBays.size)} bay(s) · ${nf(heldUnits)} units.`);
+  if (held.length) {
+    const bayList = Array.from(heldBays, ([bay, rows]) => ({ bay, rows })).sort((a, b) => a.bay.localeCompare(b.bay));
+    P(mdTable(["Bay", "Items", "Units"],
+      bayList.map((b) => [bayLabel(b.bay), nf(b.rows.length), nf(b.rows.reduce((s, h) => s + h.quantity, 0))]),
+      ["l", "r", "r"]));
+    P(`#### Held items`);
+    P(mdTable(["Bay", "Logged", "Line", "Item", "Qty", "Unit", "By", "Notes"],
+      held.slice().sort((a, b) => a.holding_qr.localeCompare(b.holding_qr) || (Date.parse(b.timestamp || "") || 0) - (Date.parse(a.timestamp || "") || 0))
+        .map((h) => [bayLabel(h.holding_qr), fmtTime(h.timestamp), h.line || "—", h.item, nf(h.quantity), h.unit || "—", h.logged_by || "—", h.notes || "—"]),
+      ["l", "l", "l", "l", "r", "l", "l", "l"]));
+  }
+  P();
 
   P(`### Reconciliation (explosive pools)`);
   const recon = reconcilePools(items, txns, range);

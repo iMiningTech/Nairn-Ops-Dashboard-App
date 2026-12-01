@@ -816,17 +816,19 @@ function MonthlyExportView({ items, txns, users, targets, qc, decon, contents, t
   const [bols, setBols] = useState<IssuedBol[]>([]);
   const [sigs, setSigs] = useState<Signature[]>([]);
   const [dismissals, setDismissals] = useState<ReturnDismissal[]>([]);
+  const [holding, setHolding] = useState<HoldingContent[]>([]);
   useEffect(() => {
     api.bols().then((r) => setBols(r.items)).catch(() => {});
     api.signatures().then((r) => setSigs(r.items)).catch(() => {});
     api.returnDismissals().then((r) => setDismissals(r.items)).catch(() => {});
+    api.holdingContents().then((r) => setHolding(r.items)).catch(() => {});
   }, []);
   const maxMonth = todayKey().slice(0, 7);
 
   const md = useMemo(() => buildMonthlyReport({
-    items, txns, users, targets, qc, decon, contents, tickets, events, eos, bols, signatures: sigs, dismissals,
+    items, txns, users, targets, qc, decon, contents, tickets, events, eos, bols, signatures: sigs, dismissals, holding,
     month, todayKey: todayKey(), generatedAt, shiftStartHour: SHIFT_START_HOUR,
-  }), [items, txns, users, targets, qc, decon, contents, tickets, events, eos, bols, sigs, dismissals, month, generatedAt]);
+  }), [items, txns, users, targets, qc, decon, contents, tickets, events, eos, bols, sigs, dismissals, holding, month, generatedAt]);
 
   const monthLabel = (() => { const [y, mm] = month.split("-").map(Number); return new Date(Date.UTC(y, mm - 1, 1)).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }); })();
 
@@ -849,7 +851,7 @@ function MonthlyExportView({ items, txns, users, targets, qc, decon, contents, t
           <div>
             <div className="text-base font-semibold text-fg">Monthly report export — {monthLabel}</div>
             <div className="mt-1 max-w-2xl text-sm text-muted">
-              Pulls every tab (production, operators, breakdowns &amp; QC, decontamination, destruction, sales, returns, shipping/BOLs, raw materials received, live inventory)
+              Pulls every tab (production, operators, breakdowns &amp; QC, decontamination, destruction, sales, returns, shipping/BOLs, raw materials received, live inventory incl. holding bays)
               into one Markdown document. <span className="font-medium text-fg">Copy</span> it and paste into Claude
               Desktop as the input for your monthly report, or <span className="font-medium text-fg">Download</span> the
               <code className="mx-1 rounded bg-bg px-1 py-0.5 text-xs">.md</code> file.
