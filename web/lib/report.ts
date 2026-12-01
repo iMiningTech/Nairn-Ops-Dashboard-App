@@ -10,7 +10,9 @@
 // today for the in-progress month). Inventory sections are a live "as of now"
 // snapshot and are labelled as such.
 
-import type { InventoryItem, Transaction, User, DailyTarget, QcCheck, Decon, BatchContent, Ticket, TicketEvent, ShiftReport, IssuedBol, Signature } from "@/lib/api";
+import type { InventoryItem, Transaction, User, DailyTarget, QcCheck, Decon, BatchContent, Ticket, TicketEvent, ShiftReport, IssuedBol, Signature, ReturnDismissal } from "@/lib/api";
+import { indexReceived } from "@/lib/received";
+import { detectReturns, groupReturns } from "@/lib/returns";
 import { fmtNum, fmtMins, fmtClock, shortDay, fmtDate, fmtTime, dateKey } from "@/lib/utils";
 import {
   monthTotals, productionByDay, productionVariants, startDeadtimeByDay,
@@ -37,6 +39,7 @@ export type ReportInput = {
   eos: ShiftReport[];
   bols: IssuedBol[];
   signatures: Signature[];
+  dismissals?: ReturnDismissal[];  // "not a return" marks, so the report matches the Returns tab
   month: string;               // "YYYY-MM"
   todayKey: string;            // site-local today, YYYY-MM-DD
   generatedAt?: string | null; // data freshness
@@ -103,6 +106,19 @@ export function buildMonthlyReport(inp: ReportInput): string {
   const targetDays = [...targetByDay.keys()];
   const metDays = targetDays.filter((d) => (prodByDay.get(d) || 0) >= (targetByDay.get(d) || 0)).length;
 
+  // Raw materials received (first LABEL_CREATED day per box, still on hand) and
+  // returns (Sold→Active boxes back on site, minus "not a return" dismissals) —
+  // both scoped to the reporting month. Mirror the Received and Returns tabs.
+  const received = indexReceived(items, txns, { type: "RAW_MATERIAL" });
+  const recvDays = received.days.filter((d) => d.day >= from && d.day <= to);
+  const recvBoxes = recvDays.reduce((s, d) => s + d.boxes, 0);
+  const recvUnits = recvDays.reduce((s, d) => s + d.quantity, 0);
+  const dismissedMap = new Map<string, number>();
+  for (const d of inp.dismissals ?? []) dismissedMap.set(d.qr, Math.max(dismissedMap.get(d.qr) || 0, Date.parse(d.return_ts || "") || 0));
+  const returnsMonth = detectReturns(items, txns, dismissedMap)
+    .filter((r) => { const k = dateKey(r.returnedAt || ""); return !!k && k >= from && k <= to; });
+  const returnUnits = returnsMonth.reduce((s, r) => s + (r.item.current_quantity || 0), 0);
+
   P(`## 1. Executive summary`);
   P(mdTable(["Metric", "Value", "Detail"], [
     ["Production (units)", nf(tot.total), `best day ${prod.best.day ? shortDay(prod.best.day) : "—"} · ${sd.rows.length} production day(s)`],
@@ -111,6 +127,8 @@ export function buildMonthlyReport(inp: ReportInput): string {
     ["QC pass rate", qcS.monthRate != null ? `${Math.round(qcS.monthRate * 100)}%` : "—", `${qcS.monthChecks} checks`],
     ["Breakdown tickets raised", nf(tm.raised), `${tm.closed} closed · ${tm.openTotal} open now`],
     ["Avg time to resolve", fmtHours(tm.avgResolveHours), "closed tickets"],
+    ["Raw materials received", `${nf(recvBoxes)} boxes`, `${nf(recvUnits)} units · ${recvDays.length} delivery day(s)`],
+    ["Boxes returned", nf(returnsMonth.length), `${nf(returnUnits)} units back on site`],
     ["Shift reports", nf(eosSum.count), `${eosSum.clean} clean · ${eosSum.flagged} flagged`],
   ], ["l", "r", "l"]));
   P();
@@ -268,8 +286,26 @@ export function buildMonthlyReport(inp: ReportInput): string {
     ["l", "l", "l", "l", "r", "l", "l"]));
   P();
 
-  // ── 7. Shipping (Bills of Lading) ───────────────────────────────────────────
-  P(`## 7. Shipping — Bills of Lading`);
+  // ── 7. Returns ──────────────────────────────────────────────────────────────
+  P(`## 7. Returns`);
+  P(`Sold boxes that came back on site during the period (Status Sold→Active), grouped by day, customer and PO. Excludes any marked "not a return". Mirrors the Returns tab (current-state: boxes still on site now).`);
+  const returnGroups = groupReturns(returnsMonth);
+  P(`${nf(returnsMonth.length)} box(es) returned · ${nf(returnUnits)} units · ${returnGroups.length} return(s)${returnsMonth.length ? ` · customers: ${Array.from(new Set(returnsMonth.map((r) => r.customer).filter(Boolean))).join(", ") || "—"}` : ""}.`);
+  if (returnsMonth.length) {
+    P(`### Returns by day`);
+    P(mdTable(["Returned", "Customer", "PO", "Boxes", "Units"],
+      returnGroups.map((g) => [shortDay(g.day), g.customer || "—", g.po || "—", nf(g.boxes.length), nf(g.boxes.reduce((s, b) => s + (b.item.current_quantity || 0), 0))]),
+      ["l", "l", "l", "r", "r"]));
+    P(`### Returned boxes`);
+    P(mdTable(["Returned", "Barcode", "Description", "Qty", "Back to", "PO", "Customer", "By"],
+      returnsMonth.slice().sort((a, b) => (Date.parse(b.returnedAt || "") || 0) - (Date.parse(a.returnedAt || "") || 0))
+        .map((r) => [fmtTime(r.returnedAt), r.item.qr, r.item.description, nf(r.item.current_quantity), r.returnLocation || "—", r.po || "—", r.customer || "—", r.returnedBy || "—"]),
+      ["l", "l", "l", "r", "l", "l", "l", "l"]));
+  }
+  P();
+
+  // ── 8. Shipping (Bills of Lading) ───────────────────────────────────────────
+  P(`## 8. Shipping — Bills of Lading`);
   // Effective BOL date = the COLLECTION date (receiver's signature), falling back
   // to the stored register Date, then the creation timestamp — mirroring what the
   // BOL prints. Month membership uses that effective date.
@@ -303,8 +339,39 @@ export function buildMonthlyReport(inp: ReportInput): string {
     ["l", "l", "l", "l", "l", "r", "r", "r", "l"]));
   P();
 
-  // ── 8. Current inventory snapshot (live) ────────────────────────────────────
-  P(`## 8. Current inventory snapshot`);
+  // ── 9. Raw materials received ───────────────────────────────────────────────
+  P(`## 9. Raw materials received`);
+  P(`Raw-material deliveries logged in the period — counted from each box's first label (LABEL_CREATED), summed by day and by item. Reflects boxes still on hand, matching the Received tab.`);
+  P(`${nf(recvBoxes)} box(es) received · ${nf(recvUnits)} units · ${recvDays.length} delivery day(s).`);
+  if (recvDays.length) {
+    P(`### Received by day`);
+    P(mdTable(["Day", "Items", "Boxes", "Units"],
+      recvDays.map((d) => [shortDay(d.day), nf(d.items), nf(d.boxes), nf(d.quantity)]),
+      ["l", "r", "r", "r"]));
+
+    // Consolidate the month's deliveries by description (across all days).
+    const recvByItem = new Map<string, { description: string; manufacturer: string; financial_no: string; boxes: number; quantity: number }>();
+    for (const d of recvDays) {
+      const day = received.byDay.get(d.day);
+      if (!day) continue;
+      for (const r of day.rows) {
+        const g = recvByItem.get(r.description) ?? { description: r.description, manufacturer: r.manufacturer, financial_no: r.financial_no, boxes: 0, quantity: 0 };
+        g.boxes += r.boxes; g.quantity += r.quantity;
+        if (!g.manufacturer && r.manufacturer) g.manufacturer = r.manufacturer;
+        if (!g.financial_no && r.financial_no) g.financial_no = r.financial_no;
+        recvByItem.set(r.description, g);
+      }
+    }
+    P(`### Received by item`);
+    P(mdTable(["Description", "Manufacturer", "Financial no.", "Boxes", "Units"],
+      Array.from(recvByItem.values()).sort((a, b) => b.quantity - a.quantity || a.description.localeCompare(b.description))
+        .map((r) => [r.description, r.manufacturer || "—", r.financial_no || "—", nf(r.boxes), nf(r.quantity)]),
+      ["l", "l", "l", "r", "r"]));
+  }
+  P();
+
+  // ── 10. Current inventory snapshot (live) ───────────────────────────────────
+  P(`## 10. Current inventory snapshot`);
   P(`_Live "as of now" figures — not bound to the reporting period._`);
 
   const fg = inventoryMatrix(items, true, SITE_ROOMS);
@@ -342,8 +409,8 @@ export function buildMonthlyReport(inp: ReportInput): string {
   }
   P();
 
-  // ── 9. End-of-shift reporting ───────────────────────────────────────────────
-  P(`## 9. End-of-shift reporting`);
+  // ── 11. End-of-shift reporting ──────────────────────────────────────────────
+  P(`## 11. End-of-shift reporting`);
   P(`${nf(eosSum.count)} shift report(s) · ${nf(eosSum.clean)} clean · ${nf(eosSum.flagged)} flagged. ViperDet started on time ${nf(eosSum.viperOnTime)}/${nf(eosSum.count)}. Dead-time days ${nf(eosSum.deadTimeDays)} · QC-issue days ${nf(eosSum.qcDays)} · materials-short days ${nf(eosSum.materialsDays)} · staff-short days ${nf(eosSum.staffMissingDays)}.`);
   P(mdTable(["Date", "ViperDet", "Axxis", "Dead time", "Staff", "QC", "Materials", "Flags", "By"],
     eosMonth.map((r) => [
