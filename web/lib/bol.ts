@@ -58,11 +58,17 @@ export function buildBol(boxes: InventoryItem[]): Bol {
   for (const b of boxes) {
     const dg = dgFor(b);
     if (!dg) continue;
+    // Use the box's CURRENT quantity — what's actually in it now — not
+    // Original_Quantity (the initial case template, which doesn't change when a
+    // box is partially consumed or reconciled). A box emptied to zero is no longer
+    // a package on the note, so skip it entirely.
+    const qty = b.current_quantity;
+    if (qty <= 0) continue;
     const key = `${dg.un}|${b.description}`;
     const line = m.get(key) || { un: dg.un, name: dg.name, cls: dg.cls, pg: dg.pg, description: b.description, packages: 0, quantity: 0, nemG: 0 };
     line.packages += 1;
-    line.quantity += b.original_quantity;
-    line.nemG += b.original_quantity * dg.nemPerUnitG;
+    line.quantity += qty;
+    line.nemG += qty * dg.nemPerUnitG;
     m.set(key, line);
   }
   const lines = Array.from(m.values()).sort((a, b) => a.un.localeCompare(b.un) || a.description.localeCompare(b.description));

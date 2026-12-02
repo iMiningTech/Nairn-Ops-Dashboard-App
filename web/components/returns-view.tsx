@@ -31,6 +31,23 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
 
   const returns = useMemo(() => detectReturns(items, txns, dismissedMap), [items, txns, dismissedMap]);
   const groups = useMemo(() => groupReturns(returns), [returns]);
+  const returnedByQr = useMemo(() => new Map(returns.map((r) => [r.item.qr, r])), [returns]);
+
+  // A registered return note recomputed from LIVE data: only its boxes that are
+  // STILL back on-site, with their CURRENT quantities (not the stale case total
+  // baked at creation). So a reprint reflects what's actually here now — dropping
+  // boxes that have since been re-shipped and showing partial boxes correctly.
+  // Falls back to the stored snapshot only when none of its boxes are currently
+  // on-site (an old return whose boxes have all left again).
+  const liveNote = (r: IssuedReturn): Bol => {
+    const qrs = r.box_qrs.split(",").map((s) => s.trim()).filter(Boolean);
+    const live = qrs.map((qr) => returnedByQr.get(qr)).filter(Boolean) as ReturnedBox[];
+    if (live.length) return buildReturn(live);
+    let lines: BolLine[] = [];
+    try { lines = JSON.parse(r.lines_json || "[]"); } catch { /* ignore */ }
+    return { lines, totalPackages: r.total_packages, totalQuantity: r.total_quantity, totalNemKg: r.total_neq_kg,
+      classes: r.classes.split(",").map((s) => s.trim()).filter(Boolean), customers: [] };
+  };
 
   // Issued-return history + which box QRs are already on a return note.
   const [history, setHistory] = useState<IssuedReturn[]>([]);
@@ -134,10 +151,7 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
   }
 
   function reprint(r: IssuedReturn) {
-    let lines: BolLine[] = [];
-    try { lines = JSON.parse(r.lines_json || "[]"); } catch { /* ignore */ }
-    const bolObj: Bol = { lines, totalPackages: r.total_packages, totalQuantity: r.total_quantity, totalNemKg: r.total_neq_kg,
-      classes: r.classes.split(",").map((s) => s.trim()).filter(Boolean), customers: [] };
+    const bolObj = liveNote(r);
     const docDate = r.date || (r.created_at ? fmtDate(r.created_at) : fmtDate(new Date().toISOString()));
     setDoc({
       bol: bolObj, number: r.rtn_no, date: docDate, po: "", returnedFrom: r.returned_from, receivedInto: r.received_into,
@@ -278,19 +292,23 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
                 </tr>
               </thead>
               <tbody>
-                {history.slice().sort((a, b) => b.rtn_no.localeCompare(a.rtn_no)).map((r) => (
+                {history.slice().sort((a, b) => b.rtn_no.localeCompare(a.rtn_no)).map((r) => {
+                  const live = liveNote(r);
+                  const drifted = Math.round(live.totalPackages) !== Math.round(r.total_packages) || Math.round(live.totalQuantity) !== Math.round(r.total_quantity);
+                  return (
                   <tr key={r.rtn_no} className="border-t border-border hover:bg-bg/60">
                     <td className="px-3 py-2 font-semibold text-fg">{r.rtn_no}</td>
                     <td className="px-3 py-2 text-muted">{fmtTime(r.created_at)}</td>
                     <td className="px-3 py-2">{r.returned_from}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{fmtNum(r.total_packages)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{fmtNum(r.total_quantity)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums" title={drifted ? `As registered: ${fmtNum(r.total_packages)} pkgs` : undefined}>{fmtNum(live.totalPackages)}{drifted && <span className="ml-1 text-[10px] text-warn">•</span>}</td>
+                    <td className="px-3 py-2 text-right tabular-nums" title={drifted ? `As registered: ${fmtNum(r.total_quantity)} units` : undefined}>{fmtNum(live.totalQuantity)}</td>
                     <td className="px-3 py-2">{r.classes}</td>
                     <td className="px-3 py-2 text-right">
                       <button onClick={() => reprint(r)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs hover:bg-bg"><RotateCcw size={13} /> Reprint</button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
