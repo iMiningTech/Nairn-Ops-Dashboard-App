@@ -127,20 +127,24 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
   const itemByQr = useMemo(() => new Map(items.map((i) => [i.qr, i])), [items]);
   const poForQr = (qr: string) => itemByQr.get(qr)?.po_number || poByQr.get(qr) || "";
 
-  // Reconciliation: what a BOL ACTUALLY shipped (each box's quantity as of the BOL
-  // date, from the log) vs the total stored on it. BOLs issued before the quantity
-  // fix summed Original_Quantity (the case template), so one that re-shipped a
-  // partially-returned box overstates — and that figure fed the invoice. Flag any
-  // mismatch so it can be corrected with accounting.
-  const actualShipped = (r: IssuedBol): number => {
+  // An issued BOL recomputed from what ACTUALLY shipped: its stored box list, each
+  // box's quantity AS OF the BOL date (from the log), via the shared helper. BOLs
+  // issued before the quantity fix summed Original_Quantity (the case template), so
+  // one that re-shipped a partially-returned box overstates — and that figure feeds
+  // the invoice. A reprint uses this so the printed document is correct; for a BOL
+  // that was already right it's identical. Falls back to the stored snapshot if the
+  // boxes are no longer in inventory.
+  const liveBolNote = (r: IssuedBol): Bol => {
+    const qrs = r.box_qrs.split(",").map((s) => s.trim()).filter(Boolean);
     const asOf = dateKey(r.date) || dateKey(r.created_at) || "";
-    let tot = 0;
-    for (const qr of r.box_qrs.split(",").map((s) => s.trim()).filter(Boolean)) {
-      const q = quantityAsOf(txns, qr, asOf);
-      tot += q != null ? q : (itemByQr.get(qr)?.original_quantity ?? 0);
-    }
-    return tot;
+    const boxes = qrs.map((qr) => itemByQr.get(qr)).filter(Boolean) as InventoryItem[];
+    if (boxes.length) return buildBol(boxes, (b) => { const q = quantityAsOf(txns, b.qr, asOf); return q != null ? q : b.original_quantity; });
+    let lines: BolLine[] = [];
+    try { lines = JSON.parse(r.lines_json || "[]"); } catch { /* ignore */ }
+    return { lines, totalPackages: r.total_packages, totalQuantity: r.total_quantity, totalNemKg: r.total_neq_kg,
+      classes: r.classes.split(",").map((s) => s.trim()).filter(Boolean), customers: [] };
   };
+  const actualShipped = (r: IssuedBol): number => liveBolNote(r).totalQuantity;
   const bolDrift = useMemo(
     () => history
       .filter((r) => r.status.toLowerCase() !== "void")
@@ -282,10 +286,10 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
   }
 
   function reprint(r: IssuedBol) {
-    let lines: BolLine[] = [];
-    try { lines = JSON.parse(r.lines_json || "[]"); } catch { /* ignore */ }
-    const bolObj: Bol = { lines, totalPackages: r.total_packages, totalQuantity: r.total_quantity, totalNemKg: r.total_neq_kg,
-      classes: r.classes.split(",").map((s) => s.trim()).filter(Boolean), customers: [] };
+    // Recompute from what actually shipped (quantity as of the BOL date) so the
+    // printed document is correct even for a BOL built off the old case-template
+    // total. Identical to the stored figures for a BOL that was already right.
+    const bolObj = liveBolNote(r);
     const qrs = r.box_qrs.split(",").map((s) => s.trim()).filter(Boolean);
     const pos = new Set(qrs.map(poForQr).filter(Boolean).map(poNorm));
     const po = Array.from(new Set(qrs.map(poForQr).filter(Boolean))).join(", ");
