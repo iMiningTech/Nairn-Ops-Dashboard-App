@@ -30,7 +30,6 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
   }, [dismissals]);
 
   const returns = useMemo(() => detectReturns(items, txns, dismissedMap), [items, txns, dismissedMap]);
-  const groups = useMemo(() => groupReturns(returns), [returns]);
   const itemByQr = useMemo(() => new Map(items.map((i) => [i.qr, i])), [items]);
 
   // A registered return note is a HISTORICAL receiving record: it keeps the exact
@@ -65,6 +64,15 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
     for (const b of history) b.box_qrs.split(",").map((s) => s.trim()).filter(Boolean).forEach((qr) => m.set(qr, b.rtn_no));
     return m;
   }, [history]);
+
+  // The picker should offer boxes NOT already written onto a return note. Boxes
+  // stay "returned" (Active on-site) after a note is issued, so without this the
+  // list fills with already-processed boxes. A box that genuinely came back AGAIN
+  // after being re-shipped can be re-added via "show already-noted".
+  const [showNoted, setShowNoted] = useState(false);
+  const freshReturns = useMemo(() => returns.filter((r) => !usedQr.has(r.item.qr)), [returns, usedQr]);
+  const notedCount = returns.length - freshReturns.length;
+  const groups = useMemo(() => groupReturns(showNoted ? returns : freshReturns), [returns, freshReturns, showNoted]);
 
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [fields, setFields] = useState({ date: fmtDate(new Date().toISOString()), carrier: "", receivedBy: "", truck: "", trailer: "", notes: "", receivedDate: "" });
@@ -200,7 +208,14 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <Card className="xl:col-span-2"><CardBody>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-semibold text-fg">Select returned boxes for this note</div>
+            <div>
+              <div className="text-sm font-semibold text-fg">Select returned boxes for this note</div>
+              {notedCount > 0 && (
+                <button onClick={() => setShowNoted((v) => !v)} className="mt-0.5 text-xs text-muted underline hover:text-fg">
+                  {showNoted ? `hide ${fmtNum(notedCount)} already on a return note` : `${fmtNum(notedCount)} box(es) already on a return note — show`}
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-3 text-xs">
               {sel.size > 0 && <span className="text-muted">{fmtNum(sel.size)} selected</span>}
               <label className="flex cursor-pointer items-center gap-1.5 font-medium text-fg">
@@ -212,7 +227,9 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
           </div>
           {groups.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border py-8 text-center text-sm text-muted">
-              No returns detected. A box appears here once it&apos;s brought back on-site (Status set to Active) in the app.
+              {notedCount > 0 && !showNoted
+                ? <>Every detected return is already on a return note. <button onClick={() => setShowNoted(true)} className="underline hover:text-fg">Show {fmtNum(notedCount)}</button> to re-add one.</>
+                : <>No returns detected. A box appears here once it&apos;s brought back on-site (Status set to Active) in the app.</>}
             </div>
           ) : (
             <div className="max-h-[26rem] space-y-3 overflow-auto">
@@ -222,7 +239,7 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
                     <label className="flex flex-1 cursor-pointer items-center gap-2">
                       <input type="checkbox" checked={g.boxes.every((b) => sel.has(b.item.qr))} onChange={() => toggleMany(g.boxes)} />
                       <span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-xs font-semibold text-accent">{fmtDate(g.returnedAt || "")}</span>
-                      {g.customer} <span className="font-normal text-muted">· PO {g.po} · {g.boxes.length} box(es) · {fmtNum(g.boxes.reduce((s, b) => s + b.item.original_quantity, 0))} u · returned {fmtTime(g.returnedAt)}</span>
+                      {g.customer} <span className="font-normal text-muted">· PO {g.po} · {g.boxes.length} box(es) · {fmtNum(g.boxes.reduce((s, b) => s + b.item.current_quantity, 0))} u · returned {fmtTime(g.returnedAt)}</span>
                     </label>
                     {api.returnEnabled && (
                       <button onClick={() => dismiss(g.boxes)} disabled={dismissing} title="Mark this whole group as not a return"
@@ -241,7 +258,7 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
                           {used && <span className="shrink-0 rounded bg-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-danger" title="Already on a return note">on {used}</span>}
                           <span className="w-24 shrink-0 text-right text-xs text-muted" title="Back into">{b.returnLocation}</span>
                           <span className="w-24 shrink-0 text-right text-xs text-muted" title="Returned">{fmtTime(b.returnedAt)}</span>
-                          <span className="w-16 shrink-0 text-right tabular-nums text-muted">{fmtNum(b.item.original_quantity)} u</span>
+                          <span className="w-16 shrink-0 text-right tabular-nums text-muted" title="Current quantity in the box">{fmtNum(b.item.current_quantity)} u</span>
                           <span className="hidden w-28 shrink-0 truncate text-right text-xs text-muted sm:inline">{b.item.qr}</span>
                           {api.returnEnabled && (
                             <button onClick={(e) => { e.preventDefault(); e.stopPropagation(); dismiss([b]); }} disabled={dismissing}
