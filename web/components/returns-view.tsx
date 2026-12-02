@@ -4,10 +4,10 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Printer, X, FileText, Undo2, RotateCcw, AlertTriangle, Ban } from "lucide-react";
 import { api, type InventoryItem, type Transaction, type IssuedReturn, type ReturnDismissal } from "@/lib/api";
-import { type Bol, type BolLine } from "@/lib/bol";
-import { detectReturns, groupReturns, buildReturn, draftReturnNumber, type ReturnedBox } from "@/lib/returns";
+import { buildBol, type Bol, type BolLine } from "@/lib/bol";
+import { detectReturns, groupReturns, buildReturn, draftReturnNumber, quantityAtReturn, type ReturnedBox } from "@/lib/returns";
 import { Card, CardBody, Stat } from "@/components/ui";
-import { fmtNum, fmtDate, fmtTime } from "@/lib/utils";
+import { fmtNum, fmtDate, fmtTime, dateKey, todayKey } from "@/lib/utils";
 
 // The plant receives returned goods here — mirror of the BOL's consignor block.
 const CONSIGNEE_TO = "Nairn Det Plant";
@@ -31,18 +31,25 @@ export function ReturnsView({ items, txns }: { items: InventoryItem[]; txns: Tra
 
   const returns = useMemo(() => detectReturns(items, txns, dismissedMap), [items, txns, dismissedMap]);
   const groups = useMemo(() => groupReturns(returns), [returns]);
-  const returnedByQr = useMemo(() => new Map(returns.map((r) => [r.item.qr, r])), [returns]);
+  const itemByQr = useMemo(() => new Map(items.map((i) => [i.qr, i])), [items]);
 
-  // A registered return note recomputed from LIVE data: only its boxes that are
-  // STILL back on-site, with their CURRENT quantities (not the stale case total
-  // baked at creation). So a reprint reflects what's actually here now — dropping
-  // boxes that have since been re-shipped and showing partial boxes correctly.
-  // Falls back to the stored snapshot only when none of its boxes are currently
-  // on-site (an old return whose boxes have all left again).
+  // A registered return note is a HISTORICAL receiving record: it keeps the exact
+  // boxes that came back in that return (even ones later shipped out again — a
+  // legitimate return → re-ship → return cycle), and prints each box's quantity AS
+  // OF that return's date, reconstructed from the log (a same-day quantity change
+  // is the amount returned). NOT the current quantity (drifts as boxes are used)
+  // and NOT Original_Quantity (the case template). Falls back to the stored
+  // snapshot only if the boxes are no longer in inventory at all.
   const liveNote = (r: IssuedReturn): Bol => {
     const qrs = r.box_qrs.split(",").map((s) => s.trim()).filter(Boolean);
-    const live = qrs.map((qr) => returnedByQr.get(qr)).filter(Boolean) as ReturnedBox[];
-    if (live.length) return buildReturn(live);
+    const asOf = dateKey(r.date) || dateKey(r.created_at) || todayKey();
+    const boxes = qrs.map((qr) => itemByQr.get(qr)).filter(Boolean) as InventoryItem[];
+    if (boxes.length) {
+      return buildBol(boxes, (b) => {
+        const q = quantityAtReturn(txns, b.qr, asOf);
+        return q != null ? q : (b.original_quantity || b.current_quantity);
+      });
+    }
     let lines: BolLine[] = [];
     try { lines = JSON.parse(r.lines_json || "[]"); } catch { /* ignore */ }
     return { lines, totalPackages: r.total_packages, totalQuantity: r.total_quantity, totalNemKg: r.total_neq_kg,

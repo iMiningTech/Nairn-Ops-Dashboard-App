@@ -53,17 +53,19 @@ export type Bol = {
   customers: string[];      // distinct customers in the selection (>1 = warning)
 };
 
-export function buildBol(boxes: InventoryItem[]): Bol {
+// `qtyOf` returns the quantity to put on the note for a box. It defaults to the
+// box's CURRENT quantity (correct for a draft/outbound doc built in realtime) —
+// NOT Original_Quantity, the initial case template that doesn't move when a box is
+// partly consumed. A reprint of a past RETURN passes a function that reconstructs
+// the quantity AS OF that return's date (see quantityAtReturn), so the note shows
+// what was actually returned, not today's figure.
+export function buildBol(boxes: InventoryItem[], qtyOf: (b: InventoryItem) => number = (b) => b.current_quantity): Bol {
   const m = new Map<string, BolLine>();
   for (const b of boxes) {
     const dg = dgFor(b);
     if (!dg) continue;
-    // Use the box's CURRENT quantity — what's actually in it now — not
-    // Original_Quantity (the initial case template, which doesn't change when a
-    // box is partially consumed or reconciled). A box emptied to zero is no longer
-    // a package on the note, so skip it entirely.
-    const qty = b.current_quantity;
-    if (qty <= 0) continue;
+    const qty = qtyOf(b);
+    if (qty <= 0) continue;   // an emptied box isn't a package on the note
     const key = `${dg.un}|${b.description}`;
     const line = m.get(key) || { un: dg.un, name: dg.name, cls: dg.cls, pg: dg.pg, description: b.description, packages: 0, quantity: 0, nemG: 0 };
     line.packages += 1;
