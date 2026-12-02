@@ -78,6 +78,7 @@ function doPost(e) {
     try { body = JSON.parse(e.postData.contents); } catch (_) { return _json({ error: 'bad request body' }); }
     if (body.action === 'createBol') return _json(createBol_(body));
     if (body.action === 'voidBol') return _json(voidBol_(body));
+    if (body.action === 'correctBol') return _json(correctBol_(body));
     if (body.action === 'createSnapshot') return _json(createSnapshot_(body));
     if (body.action === 'createReturn') return _json(createReturn_(body));
     if (body.action === 'dismissReturn') return _json(dismissReturn_(body));
@@ -169,6 +170,40 @@ function voidBol_(b) {
         sh.getRange(i + 1, statusCol + 1).setValue('Void');
         return { bol_no: no, status: 'Void' };
       }
+    }
+    return { error: 'BOL ' + no + ' not found' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Correct an issued BOL's stored totals + line items to the true as-shipped
+// figures (computed on the dashboard from each box's quantity as of the BOL date).
+// For fixing a BOL built off the old case-template total BEFORE it's invoiced.
+// Row kept (same number), only the quantity/line cells change; a Void BOL is left
+// alone. The original is still reconstructable from Box_QRs + the log.
+//   POST {action:'correctBol', bol_no, total_packages, total_quantity, total_neq_kg, classes, lines_json, corrected_by}
+function correctBol_(b) {
+  var no = String(b.bol_no || '').trim();
+  if (!no) return { error: 'bol_no required' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var sh = _ss().getSheetByName('BOL_Register');
+    if (!sh) return { error: 'no BOL register' };
+    var data = sh.getDataRange().getValues();
+    var cStatus = BOL_HEADERS.indexOf('Status'), cPkg = BOL_HEADERS.indexOf('Total_Packages'),
+        cQty = BOL_HEADERS.indexOf('Total_Quantity'), cNeq = BOL_HEADERS.indexOf('Total_NEQ_kg'),
+        cCls = BOL_HEADERS.indexOf('Classes'), cLines = BOL_HEADERS.indexOf('Lines_JSON');
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][0] || '').trim() !== no) continue;
+      if (String(data[i][cStatus] || '').toLowerCase() === 'void') return { error: 'BOL ' + no + ' is void' };
+      if (b.total_packages != null) sh.getRange(i + 1, cPkg + 1).setValue(b.total_packages);
+      if (b.total_quantity != null) sh.getRange(i + 1, cQty + 1).setValue(b.total_quantity);
+      if (b.total_neq_kg != null) sh.getRange(i + 1, cNeq + 1).setValue(b.total_neq_kg);
+      if (b.classes != null) sh.getRange(i + 1, cCls + 1).setValue(String(b.classes));
+      if (b.lines_json != null) sh.getRange(i + 1, cLines + 1).setValue(String(b.lines_json));
+      return { bol_no: no, total_quantity: b.total_quantity, corrected: true };
     }
     return { error: 'BOL ' + no + ' not found' };
   } finally {

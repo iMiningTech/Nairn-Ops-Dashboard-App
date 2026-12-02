@@ -78,6 +78,17 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
     catch (e) { window.alert(e instanceof Error ? e.message : String(e)); }
     finally { setVoiding(null); }
   }
+  const [correcting, setCorrecting] = useState<string | null>(null);
+  async function correctBol(r: IssuedBol) {
+    const actual = Math.round(actualShipped(r));
+    if (!window.confirm(`Correct ${r.bol_no} in the register from ${fmtNum(r.total_quantity)} to the actual as-shipped ${fmtNum(actual)} units? This overwrites the saved totals/lines with what actually shipped. Do this only before it's invoiced.`)) return;
+    setCorrecting(r.bol_no);
+    let by = "dashboard";
+    try { by = localStorage.getItem("nairn_editor") || "dashboard"; } catch { /* ignore */ }
+    try { await api.correctBol(r.bol_no, liveBolNote(r), by); await loadHistory(); }
+    catch (e) { window.alert(e instanceof Error ? e.message : String(e)); }
+    finally { setCorrecting(null); }
+  }
   const usedQr = useMemo(() => {
     const m = new Map<string, string>();
     for (const b of history) b.box_qrs.split(",").map((s) => s.trim()).filter(Boolean).forEach((qr) => m.set(qr, b.bol_no));
@@ -601,7 +612,7 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
               <div className="font-semibold text-danger">{bolDrift.length} issued BOL(s) don&apos;t match what actually shipped — check these against their invoices.</div>
               <div className="mt-1 text-muted">Built before the quantity fix, they summed the case template instead of each box&apos;s real contents (a re-shipped partial box is the usual cause).</div>
               <table className="mt-2 w-full max-w-xl text-xs">
-                <thead className="text-left text-muted"><tr><th className="pr-3 font-medium">BOL</th><th className="pr-3 font-medium">Ship to</th><th className="pr-3 text-right font-medium">Invoiced</th><th className="pr-3 text-right font-medium">Actual</th><th className="text-right font-medium">Over</th></tr></thead>
+                <thead className="text-left text-muted"><tr><th className="pr-3 font-medium">BOL</th><th className="pr-3 font-medium">Ship to</th><th className="pr-3 text-right font-medium">Invoiced</th><th className="pr-3 text-right font-medium">Actual</th><th className="pr-3 text-right font-medium">Over</th><th></th></tr></thead>
                 <tbody>
                   {bolDrift.slice().sort((a, b) => (b.stored - b.actual) - (a.stored - a.actual)).map(({ r, stored, actual }) => (
                     <tr key={r.bol_no} className="border-t border-border/60">
@@ -609,7 +620,15 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
                       <td className="py-1 pr-3 text-muted">{r.ship_to}</td>
                       <td className="py-1 pr-3 text-right tabular-nums">{fmtNum(stored)}</td>
                       <td className="py-1 pr-3 text-right tabular-nums">{fmtNum(Math.round(actual))}</td>
-                      <td className="py-1 text-right tabular-nums font-semibold text-danger">{stored > actual ? "+" : ""}{fmtNum(Math.round(stored - actual))}</td>
+                      <td className="py-1 pr-3 text-right tabular-nums font-semibold text-danger">{stored > actual ? "+" : ""}{fmtNum(Math.round(stored - actual))}</td>
+                      <td className="py-1 text-right">
+                        {api.bolEnabled && (
+                          <button onClick={() => correctBol(r)} disabled={correcting === r.bol_no}
+                            className="inline-flex items-center gap-1 rounded-lg border border-danger/40 px-2 py-0.5 text-[11px] font-medium text-danger hover:bg-danger/10 disabled:opacity-50">
+                            <PenLine size={12} /> {correcting === r.bol_no ? "Correcting…" : "Correct to actual"}
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

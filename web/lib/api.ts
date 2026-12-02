@@ -796,6 +796,19 @@ export const api = {
     if (j.error) throw new Error(j.error);
     return j;
   },
+  // Correct an issued BOL's stored totals + line items to the recomputed
+  // as-shipped figures (each box's quantity as of the BOL date). Used to fix a BOL
+  // built off the old case-template total before it's invoiced.
+  async correctBol(bolNo: string, bol: { totalPackages: number; totalQuantity: number; totalNemKg: number; classes: string[]; lines: unknown[] }, by?: string): Promise<{ bol_no: string; total_quantity: number }> {
+    if (!BOL_API) throw new Error("BOL register not configured (set NEXT_PUBLIC_BOL_API).");
+    const res = await fetch(BOL_API, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "correctBol", bol_no: bolNo, corrected_by: by ?? "",
+        total_packages: bol.totalPackages, total_quantity: bol.totalQuantity, total_neq_kg: +bol.totalNemKg.toFixed(3),
+        classes: bol.classes.join(", "), lines_json: JSON.stringify(bol.lines) }) });
+    const j = await res.json();
+    if (j.error) throw new Error(j.error);
+    return j;
+  },
   // Amend the PO number and/or customer on one or more sold boxes (manager
   // correction from the dashboard). Writes to Inventory_Master and appends an
   // audited PO_UPDATE / CUSTOMER_UPDATE transaction per changed field. Empty
