@@ -4,9 +4,9 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Printer, X, FileText, AlertTriangle, RotateCcw, PenLine, Ban, Undo2 } from "lucide-react";
 import { api, type InventoryItem, type Transaction, type IssuedBol, type Signature, type ReturnDismissal } from "@/lib/api";
-import { buildBol, draftBolNumber, type Bol, type BolLine } from "@/lib/bol";
+import { buildBol, quantityAsOf, draftBolNumber, type Bol, type BolLine } from "@/lib/bol";
 import { Card, CardBody, Stat } from "@/components/ui";
-import { fmtNum, fmtDate, fmtTime } from "@/lib/utils";
+import { fmtNum, fmtDate, fmtTime, dateKey } from "@/lib/utils";
 
 const CONSIGNOR_FROM = "Nairn Det Plant";
 const CONSIGNOR_SIGNER = "Justin James";
@@ -126,6 +126,28 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
   }, [txns]);
   const itemByQr = useMemo(() => new Map(items.map((i) => [i.qr, i])), [items]);
   const poForQr = (qr: string) => itemByQr.get(qr)?.po_number || poByQr.get(qr) || "";
+
+  // Reconciliation: what a BOL ACTUALLY shipped (each box's quantity as of the BOL
+  // date, from the log) vs the total stored on it. BOLs issued before the quantity
+  // fix summed Original_Quantity (the case template), so one that re-shipped a
+  // partially-returned box overstates — and that figure fed the invoice. Flag any
+  // mismatch so it can be corrected with accounting.
+  const actualShipped = (r: IssuedBol): number => {
+    const asOf = dateKey(r.date) || dateKey(r.created_at) || "";
+    let tot = 0;
+    for (const qr of r.box_qrs.split(",").map((s) => s.trim()).filter(Boolean)) {
+      const q = quantityAsOf(txns, qr, asOf);
+      tot += q != null ? q : (itemByQr.get(qr)?.original_quantity ?? 0);
+    }
+    return tot;
+  };
+  const bolDrift = useMemo(
+    () => history
+      .filter((r) => r.status.toLowerCase() !== "void")
+      .map((r) => ({ r, stored: r.total_quantity, actual: actualShipped(r) }))
+      .filter((x) => Math.round(x.actual) !== Math.round(x.stored)),
+    [history, txns, itemByQr], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const poFor = (i: InventoryItem) => i.po_number || poByQr.get(i.qr) || "";
 
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -456,7 +478,7 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
                         <label className="flex flex-1 cursor-pointer items-center gap-2">
                           <input type="checkbox" checked={bs.every((b) => sel.has(b.qr))} onChange={() => toggleGroup(bs)} />
                           <span className={po === "(no PO)" ? "text-warn" : "text-accent"}>PO {po}</span>
-                          <span className="font-normal text-muted">· {bs.length} box(es) · {fmtNum(bs.reduce((s, b) => s + b.original_quantity, 0))} u</span>
+                          <span className="font-normal text-muted">· {bs.length} box(es) · {fmtNum(bs.reduce((s, b) => s + b.current_quantity, 0))} u</span>
                         </label>
                         {api.bolEnabled && (
                           <button onClick={() => removeFromList(bs)} disabled={dismissing} title="Remove this PO cluster from the BOL list"
@@ -474,7 +496,7 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
                               <span className="flex-1 truncate">{b.description || b.qr}</span>
                               {used && <span className="shrink-0 rounded bg-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-danger" title="Already on a BOL">on {used}</span>}
                               <span className="w-32 shrink-0 text-right text-xs text-muted" title="Marked Sold / set aside">{fmtTime(soldOn(b))}</span>
-                              <span className="w-16 shrink-0 text-right tabular-nums text-muted">{fmtNum(b.original_quantity)} u</span>
+                              <span className="w-16 shrink-0 text-right tabular-nums text-muted" title="Current quantity in the box">{fmtNum(b.current_quantity)} u</span>
                               <span className="hidden w-28 shrink-0 truncate text-right text-xs text-muted sm:inline">{b.qr}</span>
                               {api.bolEnabled && (
                                 <button onClick={(e) => { e.preventDefault(); e.stopPropagation(); removeFromList([b]); }} disabled={dismissing}
@@ -565,6 +587,34 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
         </CardBody></Card>
       </div>
 
+      {/* Quantity-reconciliation warning: issued BOLs whose stored (invoiced) total
+          doesn't match what actually shipped (older BOLs built off the case template). */}
+      {bolDrift.length > 0 && (
+        <Card className="border-t-4 border-t-danger"><CardBody>
+          <div className="flex items-start gap-2 text-sm">
+            <AlertTriangle size={18} className="mt-0.5 shrink-0 text-danger" />
+            <div>
+              <div className="font-semibold text-danger">{bolDrift.length} issued BOL(s) don&apos;t match what actually shipped — check these against their invoices.</div>
+              <div className="mt-1 text-muted">Built before the quantity fix, they summed the case template instead of each box&apos;s real contents (a re-shipped partial box is the usual cause).</div>
+              <table className="mt-2 w-full max-w-xl text-xs">
+                <thead className="text-left text-muted"><tr><th className="pr-3 font-medium">BOL</th><th className="pr-3 font-medium">Ship to</th><th className="pr-3 text-right font-medium">Invoiced</th><th className="pr-3 text-right font-medium">Actual</th><th className="text-right font-medium">Over</th></tr></thead>
+                <tbody>
+                  {bolDrift.slice().sort((a, b) => (b.stored - b.actual) - (a.stored - a.actual)).map(({ r, stored, actual }) => (
+                    <tr key={r.bol_no} className="border-t border-border/60">
+                      <td className="py-1 pr-3 font-mono text-fg">{r.bol_no}</td>
+                      <td className="py-1 pr-3 text-muted">{r.ship_to}</td>
+                      <td className="py-1 pr-3 text-right tabular-nums">{fmtNum(stored)}</td>
+                      <td className="py-1 pr-3 text-right tabular-nums">{fmtNum(Math.round(actual))}</td>
+                      <td className="py-1 text-right tabular-nums font-semibold text-danger">{stored > actual ? "+" : ""}{fmtNum(Math.round(stored - actual))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </CardBody></Card>
+      )}
+
       {/* Issued BOL history */}
       <Card><CardBody>
         <div className="mb-3 text-sm font-semibold text-fg">Issued BOLs ({history.length})</div>
@@ -581,13 +631,18 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
                 </tr>
               </thead>
               <tbody>
-                {history.slice().sort((a, b) => b.bol_no.localeCompare(a.bol_no)).map((r) => (
+                {history.slice().sort((a, b) => b.bol_no.localeCompare(a.bol_no)).map((r) => {
+                  const actual = r.status.toLowerCase() === "void" ? r.total_quantity : actualShipped(r);
+                  const over = Math.round(actual) !== Math.round(r.total_quantity);
+                  return (
                   <tr key={r.bol_no} className="border-t border-border hover:bg-bg/60">
                     <td className="px-3 py-2 font-semibold text-fg">{r.bol_no}</td>
                     <td className="px-3 py-2 text-muted">{fmtTime(r.created_at)}</td>
                     <td className="px-3 py-2">{r.ship_to}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{fmtNum(r.total_packages)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{fmtNum(r.total_quantity)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums" title={over ? `Invoiced ${fmtNum(r.total_quantity)} · actually shipped ${fmtNum(Math.round(actual))}` : undefined}>
+                      {over ? <span className="text-danger">{fmtNum(Math.round(actual))} <span className="text-[10px]">(inv {fmtNum(r.total_quantity)})</span></span> : fmtNum(r.total_quantity)}
+                    </td>
                     <td className="px-3 py-2">{r.classes}</td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
                       <button onClick={() => reprint(r)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs hover:bg-bg"><RotateCcw size={13} /> Reprint</button>
@@ -599,7 +654,8 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

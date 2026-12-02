@@ -6,8 +6,12 @@
 // note is the same piece of paper as an outbound Bill of Lading.
 
 import type { InventoryItem, Transaction } from "@/lib/api";
-import { buildBol, type Bol } from "@/lib/bol";
+import { buildBol, quantityAsOf, type Bol } from "@/lib/bol";
 import { dateKey } from "@/lib/utils";
+
+// Re-exported for the Returns view; a return note reconstructs each box's quantity
+// as of its return date with the same shared helper BOLs use.
+export { quantityAsOf as quantityAtReturn } from "@/lib/bol";
 
 const isOffSite = (s: string) => s.trim().toLowerCase() === "off-site";
 const ms = (s?: string | null) => (s ? Date.parse(s) || 0 : 0);
@@ -113,27 +117,6 @@ export function buildReturn(boxes: ReturnedBox[]): Bol {
   return buildBol(boxes.map((b) => b.item));
 }
 
-const numq = (v?: string | null) => { const n = Number(String(v ?? "").replace(/[, ]/g, "")); return isNaN(n) ? 0 : n; };
-
-// The quantity a box held AS OF a given day — i.e. the quantity it was returned
-// with, for reprinting a past return note accurately (quantities are not realtime
-// any more). Returns the New_Value of the latest Current_Quantity change on or
-// before `asOfDay` (a same-day return change — reason "Return" — is the amount
-// returned). If the box's only changes are AFTER that day, it still held its
-// pre-first-change value then (the earliest change's Old_Value). Null when the box
-// never had a quantity change at all, so the caller falls back to the case qty.
-export function quantityAtReturn(txns: Transaction[], qr: string, asOfDay: string): number | null {
-  const changes = txns
-    .filter((t) => t.qr === qr && t.field === "Current_Quantity" && t.timestamp)
-    .sort((a, b) => ms(a.timestamp) - ms(b.timestamp));
-  if (!changes.length) return null;
-  let v: number | null = null;
-  for (const t of changes) {
-    const k = dateKey(t.timestamp);
-    if (k && k <= asOfDay) v = numq(t.new_value);
-  }
-  return v !== null ? v : numq(changes[0].old_value);
-}
 
 // Provisional return-note number, deterministic from the selected box QRs (no
 // register tab exists for returns — these print as un-numbered return notes).

@@ -4,8 +4,29 @@
 // tab when we wire the register. NEM per unit confirmed with Justin:
 //   MS DUAL = 1 g in-hole + 0.25 g surface = 1.25 g · QS = 0.25 g · Axxis = 1.0 g
 
-import type { InventoryItem } from "@/lib/api";
+import type { InventoryItem, Transaction } from "@/lib/api";
 import { productionLine } from "@/lib/production";
+import { dateKey } from "@/lib/utils";
+
+const _num = (v?: string | null) => { const n = Number(String(v ?? "").replace(/[, ]/g, "")); return isNaN(n) ? 0 : n; };
+const _ms = (s?: string | null) => (s ? Date.parse(s) || 0 : 0);
+
+// The quantity a box held AS OF a given day, reconstructed from the transaction
+// log — so a historical document (a BOL already issued, a past return note) shows
+// what ACTUALLY shipped/returned, not today's figure and not Original_Quantity
+// (the case template that doesn't move when a box is partly consumed). Returns the
+// New_Value of the latest Current_Quantity change on/before asOfDay; if the box's
+// only changes are later, its pre-first-change value; null when it never changed
+// (the caller then uses the case quantity, which equals the unchanged value).
+export function quantityAsOf(txns: Transaction[], qr: string, asOfDay: string): number | null {
+  const changes = txns
+    .filter((t) => t.qr === qr && t.field === "Current_Quantity" && t.timestamp)
+    .sort((a, b) => _ms(a.timestamp) - _ms(b.timestamp));
+  if (!changes.length) return null;
+  let v: number | null = null;
+  for (const t of changes) { const k = dateKey(t.timestamp); if (k && k <= asOfDay) v = _num(t.new_value); }
+  return v !== null ? v : _num(changes[0].old_value);
+}
 
 export type Dg = { un: string; name: string; cls: string; pg: string; nemPerUnitG: number };
 
