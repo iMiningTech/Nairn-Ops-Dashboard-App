@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>BME Bill of Lading Generator</title>
+<style>
+  :root { --red:#E2231A; --ink:#111; --muted:#5b5b5b; --soft:#f3f4f6; --border:#d8dadf; --bg:#eceef1; }
+  * { box-sizing: border-box; }
+  html,body { margin:0; background: var(--bg); color: var(--ink);
+    font-family:"Helvetica Neue", Arial, "Segoe UI", system-ui, sans-serif; }
+
+  /* ── Editor (hidden when printing) ───────────────────────────────── */
+  .editor { max-width: 980px; margin: 0 auto; padding: 18px 16px 8px; }
+  .editor .bar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; justify-content:space-between;
+    background:#fff; border:1px solid var(--border); border-top:4px solid var(--red);
+    border-radius:12px; padding:14px 16px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  .editor .bar h1 { font-size:16px; margin:0; font-weight:800; letter-spacing:.01em; }
+  .editor .bar h1 span { color:var(--red); }
+  .editor .bar .sub { font-size:12px; color:var(--muted); margin-top:2px; }
+  .btn { border:1px solid var(--border); background:#fff; color:var(--ink); border-radius:9px;
+    padding:8px 13px; font-size:13px; font-weight:600; cursor:pointer; display:inline-flex; gap:6px; align-items:center; }
+  .btn:hover { background:var(--soft); }
+  .btn.primary { background:var(--red); border-color:var(--red); color:#fff; }
+  .btn.primary:hover { filter:brightness(.94); }
+  .btn.ghost { border-style:dashed; color:var(--muted); }
+
+  .card { background:#fff; border:1px solid var(--border); border-radius:12px; padding:16px; margin-top:14px;
+    box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; font-weight:700; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px 16px; }
+  @media (max-width:680px){ .grid { grid-template-columns:1fr; } }
+  label.f { display:block; }
+  label.f .lab { display:block; font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin-bottom:4px; font-weight:600; }
+  input, textarea, select { width:100%; font:inherit; font-size:13.5px; padding:8px 10px; border:1px solid var(--border);
+    border-radius:8px; background:#fff; color:var(--ink); outline:none; }
+  input:focus, textarea:focus, select:focus { border-color:var(--red); }
+  textarea { resize:vertical; min-height:52px; }
+
+  /* Lines editor */
+  .line { border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:10px; background:#fcfcfd; position:relative; }
+  .line .lnum { position:absolute; top:-9px; left:12px; background:var(--red); color:#fff; font-size:10px; font-weight:800;
+    border-radius:20px; padding:2px 8px; letter-spacing:.04em; }
+  .line .rm { position:absolute; top:8px; right:8px; border:none; background:none; color:var(--muted); cursor:pointer; font-size:17px; line-height:1; }
+  .line .rm:hover { color:var(--red); }
+  .lg { display:grid; grid-template-columns:repeat(12,1fr); gap:8px 10px; }
+  .lg .c2{grid-column:span 2} .lg .c3{grid-column:span 3} .lg .c4{grid-column:span 4}
+  .lg .c5{grid-column:span 5} .lg .c6{grid-column:span 6} .lg .c12{grid-column:span 12}
+  @media (max-width:680px){ .lg > * { grid-column:1 / -1 !important; } }
+  .lg input, .lg select, .lg textarea { font-size:12.5px; padding:6px 8px; }
+  .toggle { display:inline-flex; align-items:center; gap:8px; font-size:13px; color:var(--ink); cursor:pointer; }
+  .hint { font-size:11.5px; color:var(--muted); line-height:1.5; }
+  .warn { background:#fff7ed; border:1px solid #fed7aa; color:#9a3412; border-radius:9px; padding:9px 12px; font-size:12px; line-height:1.5; margin-top:10px; }
+
+  /* ── The Bill of Lading document (verbatim from the dashboard) ───── */
+  .stage { padding: 6px 0 40px; background:#52555b; }
+  .bol-doc {
+    --line:#111; --accent:#E2231A; --muted:#5b5b5b; --soft:#f3f4f6;
+    width:210mm; margin:18px auto; background:#fff; color:#111;
+    padding:11mm; box-shadow:0 6px 30px rgba(0,0,0,.45);
+    font-family:"Helvetica Neue", Arial, "Segoe UI", system-ui, sans-serif;
+    -webkit-print-color-adjust:exact; print-color-adjust:exact;
+  }
+  @media screen { .bol-doc { min-height:297mm; } }
+  .bol-doc .titlebar { text-align:center; font-size:19px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; padding-bottom:8px; border-bottom:3px solid var(--accent); line-height:1.1; }
+  .bol-doc .head { display:flex; justify-content:space-between; align-items:flex-start; gap:24px; padding:12px 0; }
+  .bol-doc .brand { display:flex; gap:18px; align-items:center; }
+  .bol-doc .brand img { height:184px; width:auto; display:block; }
+  .bol-doc .co { font-size:12px; line-height:1.45; }
+  .bol-doc .co b { font-size:13.5px; }
+  .bol-doc .co .grp { color:var(--accent); font-weight:800; letter-spacing:.06em; text-transform:uppercase; font-size:12px; text-decoration:underline; text-underline-offset:3px; margin-bottom:3px; }
+  .bol-doc .doc { text-align:right; min-width:60mm; }
+  .bol-doc .doc .f { display:flex; justify-content:flex-end; gap:8px; align-items:baseline; font-size:12px; margin-top:6px; }
+  .bol-doc .doc .f .k { color:var(--muted); }
+  .bol-doc .doc .f .v { border-bottom:1px solid var(--line); min-width:42mm; text-align:left; padding:1px 6px; font-weight:700; }
+  .bol-doc .parties { display:grid; grid-template-columns:1.7fr 1fr; border:1px solid var(--line); }
+  .bol-doc .parties .col { display:flex; flex-direction:column; }
+  .bol-doc .parties .col + .col { border-left:1px solid var(--line); }
+  .bol-doc .field { padding:6px 9px; }
+  .bol-doc .field + .field { border-top:1px solid var(--line); }
+  .bol-doc .field .lbl { display:block; color:var(--muted); font-size:9px; text-transform:uppercase; letter-spacing:.07em; margin-bottom:3px; }
+  .bol-doc .field .box { font-weight:600; font-size:13px; white-space:pre-wrap; }
+  .bol-doc .field .box.addr { min-height:46px; }
+  .bol-doc .field .box.mid { min-height:24px; }
+  .bol-doc table { width:100%; border-collapse:collapse; margin-top:10px; font-size:10.5px; }
+  .bol-doc caption { caption-side:top; text-align:left; font-size:9px; letter-spacing:.08em; text-transform:uppercase; color:var(--accent); font-weight:700; padding:0 0 4px; }
+  .bol-doc th, .bol-doc td { border:1px solid var(--line); padding:4px 6px; vertical-align:middle; }
+  .bol-doc thead th { background:var(--soft); font-size:8.5px; text-transform:uppercase; letter-spacing:.03em; text-align:left; font-weight:700; }
+  .bol-doc thead th.num { text-align:center; }
+  .bol-doc td.un { font-weight:700; white-space:nowrap; }
+  .bol-doc td.cls { text-align:center; }
+  .bol-doc td.pg { text-align:center; }
+  .bol-doc td.n { text-align:center; font-variant-numeric:tabular-nums; font-weight:600; }
+  .bol-doc .cls-badge { display:inline-block; border:1.5px solid var(--accent); color:var(--accent); border-radius:3px; padding:0 4px; font-weight:800; }
+  .bol-doc tr.empty td { height:21px; }
+  .bol-doc .footrow { display:grid; grid-template-columns:1fr .9fr; border:1px solid var(--line); border-top:0; }
+  .bol-doc .footrow .box2 { padding:8px 9px; }
+  .bol-doc .footrow .box2 + .box2 { border-left:1px solid var(--line); }
+  .bol-doc .placards .ttl { font-size:9px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin-bottom:8px; }
+  .bol-doc .pk { display:inline-flex; align-items:center; gap:6px; margin-right:18px; font-weight:700; font-size:12px; }
+  .bol-doc .chk { width:15px; height:15px; border:1.5px solid var(--line); display:inline-grid; place-items:center; font-size:11px; line-height:1; }
+  .bol-doc .chk.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .bol-doc .totals { display:flex; justify-content:space-between; gap:8px; }
+  .bol-doc .totals .t { flex:1; text-align:center; }
+  .bol-doc .totals .t .tk { font-size:8px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  .bol-doc .totals .t .tv { font-size:20px; font-weight:800; font-variant-numeric:tabular-nums; line-height:1.15; }
+  .bol-doc .totals .t.opt .tv { font-size:15px; color:var(--muted); font-weight:700; }
+  .bol-doc .erap { border:1px solid var(--line); border-top:0; padding:8px 10px; font-size:10px; line-height:1.5; display:flex; justify-content:space-between; gap:16px; }
+  .bol-doc .erap b { color:var(--accent); }
+  .bol-doc .erap .ref { text-align:right; white-space:nowrap; }
+  .bol-doc .cert { border:1px solid var(--line); border-top:0; padding:8px 10px; }
+  .bol-doc .cert .h { font-size:9px; text-transform:uppercase; letter-spacing:.07em; color:var(--accent); font-weight:800; margin-bottom:4px; }
+  .bol-doc .cert p { margin:0; font-size:9.5px; line-height:1.45; font-style:italic; color:#222; }
+  .bol-doc .signs { display:grid; grid-template-columns:1fr 1fr; border:1px solid var(--line); border-top:0; }
+  .bol-doc .signs .s { padding:10px; }
+  .bol-doc .signs .s + .s { border-left:1px solid var(--line); }
+  .bol-doc .signs .role { font-size:8.5px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .bol-doc .sigline { display:flex; gap:10px; margin-top:14px; font-size:10px; }
+  .bol-doc .sigline .l { flex:1; }
+  .bol-doc .sigline .cap { font-size:9px; color:var(--muted); margin-bottom:2px; }
+  .bol-doc .sigline .u { border-bottom:1px solid var(--line); height:17px; white-space:pre-wrap; font-weight:600; }
+  .bol-doc .draft-stamp { color:var(--accent); font-weight:800; }
+
+  /* ── Print: only the document ───────────────────────────────────── */
+  @media print {
+    html, body { background:#fff !important; }
+    .editor, .stage { background:#fff !important; }
+    .no-print { display:none !important; }
+    .stage { padding:0 !important; }
+    .bol-doc { box-shadow:none !important; margin:0 auto !important; width:auto !important; min-height:0 !important; padding:0 !important; }
+    .bol-doc .brand img { height:140px; }
+    @page { size:A4; margin:10mm; }
+  }
+</style>
+</head>
+<body>
+
+<div class="editor no-print">
+  <div class="bar">
+    <div>
+      <h1><span>BME</span> Bill of Lading — generator</h1>
+      <div class="sub">Fill the form, pick products for the right classification, then <b>Print / Save as PDF</b>. Nothing leaves this file — it works offline.</div>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="btn" id="newBtn" title="Clear everything and start a fresh BOL">New</button>
+      <button class="btn" id="regenBtn" title="Generate a new BOL number">New BOL #</button>
+      <button class="btn primary" id="printBtn">Print / Save as PDF</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Shipment details</h2>
+    <div class="grid">
+      <label class="f"><span class="lab">Date</span><input id="f_date" type="date" /></label>
+      <label class="f"><span class="lab">PO No. (optional)</span><input id="f_po" placeholder="e.g. 40285" /></label>
+      <label class="f"><span class="lab">Shipped from</span><input id="f_from" value="Nairn Det Plant" /></label>
+      <label class="f"><span class="lab">Ship to (consignee) — name &amp; delivery address</span><textarea id="f_to" placeholder="Customer name&#10;Site / address&#10;Town, Province"></textarea></label>
+      <label class="f"><span class="lab">Truck #</span><input id="f_truck" /></label>
+      <label class="f"><span class="lab">Trailer #</span><input id="f_trailer" /></label>
+      <label class="f"><span class="lab">Consignor (print name)</span><input id="f_consignor" placeholder="who is shipping it" /></label>
+      <label class="f"><span class="lab">Driver / carrier / consignee name</span><input id="f_driver" /></label>
+    </div>
+    <div style="margin-top:12px;"><label class="toggle"><input id="f_neq" type="checkbox" checked /> Show Total NEQ (net explosive quantity) on the document</label></div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <h2 style="margin:0;">Dangerous goods lines</h2>
+      <button class="btn ghost" id="addBtn">+ Add line</button>
+    </div>
+    <div class="hint" style="margin-bottom:10px;">Pick a <b>product</b> to auto-fill the UN number, shipping name, class &amp; PG — then set the quantity and packages. Or choose <b>Custom</b> and type it all yourself. Every field is editable. Max 10 lines.</div>
+    <div id="lines"></div>
+    <div class="warn">⚠️ <b>Verify classifications against the product SDS / shipping approval before use.</b> The presets reflect BME's current product set; confirm the UN number, class and NEQ are correct for what you're actually shipping (especially INNOVEX emulsion — preset as 1.5D / UN 0332).</div>
+  </div>
+</div>
+
+<div class="stage">
+  <div class="bol-doc" id="doc"></div>
+</div>
+
+<script>
+/* ── Product catalogue: pick → auto-fills UN / shipping name / class / PG / NEM.
+   nem = net explosive mass in grams PER unit of "Quantity" (used only to total NEQ).
+   For INNOVEX emulsion, enter Quantity in kg and nem=1000 so NEQ(kg)=quantity. */
+const PRESETS = [
+  { label:"Axxis electronic detonator — 1.4S",            un:"UN 0513", name:"DETONATORS, ELECTRONIC PROGRAMMABLE", cls:"1.4S", pg:"II", nem:1.0 },
+  { label:"Axxis electronic detonator — 1.4B",            un:"UN 0512", name:"DETONATORS, ELECTRONIC PROGRAMMABLE", cls:"1.4B", pg:"II", nem:1.0 },
+  { label:"Axxis electronic detonator — 1.1B",            un:"UN 0511", name:"DETONATORS, ELECTRONIC PROGRAMMABLE", cls:"1.1B", pg:"II", nem:1.0 },
+  { label:"ViperDet MS Dual (non-electric) — 1.4S",       un:"UN 0500", name:"DETONATOR ASSEMBLIES, NON-ELECTRIC", cls:"1.4S", pg:"II", nem:1.25 },
+  { label:"ViperDet MS Dual (non-electric) — 1.4B",       un:"UN 0361", name:"DETONATOR ASSEMBLIES, NON-ELECTRIC", cls:"1.4B", pg:"II", nem:1.25 },
+  { label:"ViperDet MS Dual (non-electric) — 1.1B",       un:"UN 0360", name:"DETONATOR ASSEMBLIES, NON-ELECTRIC", cls:"1.1B", pg:"II", nem:1.25 },
+  { label:"ViperDet QS (non-electric) — 1.4S",            un:"UN 0500", name:"DETONATOR ASSEMBLIES, NON-ELECTRIC", cls:"1.4S", pg:"II", nem:0.25 },
+  { label:"ViperDet QS (non-electric) — 1.1B",            un:"UN 0360", name:"DETONATOR ASSEMBLIES, NON-ELECTRIC", cls:"1.1B", pg:"II", nem:0.25 },
+  { label:"INNOVEX emulsion (BME) — 1.5D  [qty in kg]",   un:"UN 0332", name:"EXPLOSIVE, BLASTING, TYPE E",        cls:"1.5D", pg:"II", nem:1000 },
+];
+
+const MAX_LINES = 10;
+const $ = (id) => document.getElementById(id);
+const nf = (n) => (isFinite(n) ? Math.round(n) : 0).toLocaleString("en-GB");
+const esc = (s) => String(s==null?"":s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+let state = {
+  number: "",
+  lines: [ blankLine() ],
+};
+function blankLine(){ return { preset:"", un:"", name:"", cls:"", pg:"II", desc:"", packages:"", quantity:"", nem:0 }; }
+
+/* BOL number: year + random (so every copy makes unique numbers, no server). */
+function genNumber(){
+  const y = (new Date()).getFullYear();
+  const r = Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,4).padStart(4,"0");
+  return `BOL-${y}-${r}`;
+}
+
+function fmtDateHuman(iso){
+  if(!iso) return "";
+  const d = new Date(iso + "T00:00:00");
+  if (isNaN(d)) return iso;
+  return d.toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" });
+}
+
+/* ── Render the editable line rows ─────────────────────────────── */
+function renderLines(){
+  const wrap = $("lines");
+  wrap.innerHTML = "";
+  state.lines.forEach((ln, i) => {
+    const row = document.createElement("div");
+    row.className = "line";
+    const opts = ['<option value="">— Custom / type manually —</option>']
+      .concat(PRESETS.map((p,idx)=>`<option value="${idx}" ${ln.preset==String(idx)?"selected":""}>${esc(p.label)}</option>`)).join("");
+    row.innerHTML = `
+      <span class="lnum">Line ${i+1}</span>
+      ${state.lines.length>1?`<button class="rm" data-rm="${i}" title="Remove line">&times;</button>`:""}
+      <div class="lg">
+        <label class="f c6"><span class="lab" style="font-size:10px">Product (auto-classify)</span><select data-k="preset" data-i="${i}">${opts}</select></label>
+        <label class="f c2"><span class="lab" style="font-size:10px">UN No.</span><input data-k="un" data-i="${i}" value="${esc(ln.un)}" placeholder="UN 0513" /></label>
+        <label class="f c2"><span class="lab" style="font-size:10px">Class</span><input data-k="cls" data-i="${i}" value="${esc(ln.cls)}" placeholder="1.4S" /></label>
+        <label class="f c2"><span class="lab" style="font-size:10px">PG</span><input data-k="pg" data-i="${i}" value="${esc(ln.pg)}" placeholder="II" /></label>
+        <label class="f c6"><span class="lab" style="font-size:10px">Proper shipping name</span><input data-k="name" data-i="${i}" value="${esc(ln.name)}" placeholder="DETONATORS, ELECTRONIC PROGRAMMABLE" /></label>
+        <label class="f c6"><span class="lab" style="font-size:10px">Product description</span><input data-k="desc" data-i="${i}" value="${esc(ln.desc)}" placeholder="e.g. Titanium 20.0m" /></label>
+        <label class="f c3"><span class="lab" style="font-size:10px"># Packages</span><input data-k="packages" data-i="${i}" type="number" min="0" value="${esc(ln.packages)}" /></label>
+        <label class="f c3"><span class="lab" style="font-size:10px">Quantity</span><input data-k="quantity" data-i="${i}" type="number" min="0" value="${esc(ln.quantity)}" /></label>
+        <label class="f c3"><span class="lab" style="font-size:10px">NEM g/unit (for NEQ)</span><input data-k="nem" data-i="${i}" type="number" min="0" step="0.01" value="${esc(ln.nem)}" /></label>
+        <div class="c3" style="display:flex; align-items:flex-end;"><span class="hint">Line NEQ: <b>${(( (+ln.quantity||0)*(+ln.nem||0))/1000).toFixed(2)} kg</b></span></div>
+      </div>`;
+    wrap.appendChild(row);
+  });
+  $("addBtn").style.display = state.lines.length >= MAX_LINES ? "none" : "";
+}
+
+/* ── Render the Bill of Lading document (verbatim layout) ──────── */
+function renderDoc(){
+  const f = {
+    date: fmtDateHuman($("f_date").value),
+    po: $("f_po").value.trim(),
+    from: $("f_from").value.trim(),
+    to: $("f_to").value,
+    truck: $("f_truck").value.trim(),
+    trailer: $("f_trailer").value.trim(),
+    consignor: $("f_consignor").value.trim(),
+    driver: $("f_driver").value.trim(),
+    neq: $("f_neq").checked,
+  };
+  const lines = state.lines.filter(l => l.un || l.name || l.desc || l.quantity || l.packages);
+  const totPkg = lines.reduce((s,l)=>s+(+l.packages||0),0);
+  const totQty = lines.reduce((s,l)=>s+(+l.quantity||0),0);
+  const totNeq = lines.reduce((s,l)=>s+((+l.quantity||0)*(+l.nem||0)),0)/1000;
+  const classes = [...new Set(lines.map(l=>l.cls).filter(Boolean))];
+  const placardSet = [...new Set(["1.1B","1.4B","1.4S"].concat(classes))];
+
+  const rows = lines.map(l=>`<tr>
+      <td class="un">${esc(l.un)}</td><td>${esc(l.name)}</td>
+      <td class="cls">${l.cls?`<span class="cls-badge">${esc(l.cls)}</span>`:""}</td>
+      <td class="pg">${esc(l.pg)}</td><td>${esc(l.desc)}</td>
+      <td class="n">${l.packages!==""?nf(l.packages):""}</td><td class="n">${l.quantity!==""?nf(l.quantity):""}</td>
+    </tr>`).join("") + `<tr class="empty"><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>`;
+
+  const placards = placardSet.map(c=>{
+    const on = classes.includes(c);
+    return `<span class="pk"><span class="chk${on?" on":""}">${on?"✓":""}</span>${esc(c)}</span>`;
+  }).join("");
+
+  $("doc").innerHTML = `
+    <div class="titlebar">Dangerous Goods / Explosives — Shipping Document</div>
+    <div class="head">
+      <div class="brand">
+        <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQsAAAC8CAYAAABv7YsrAAAACXBIWXMAABJ0AAASdAHeZh94AAALnmlUWHRYTUw6Y29tLmFkb2JlLnhtcAAAAAAAPD94cGFja2V0IGJlZ2luPSLvu78iIGlkPSJXNU0wTXBDZWhpSHpyZVN6TlRjemtjOWQiPz4gPHg6eG1wbWV0YSB4bWxuczp4PSJhZG9iZTpuczptZXRhLyIgeDp4bXB0az0iQWRvYmUgWE1QIENvcmUgMTAuMC1jMDAwIDc5LmQyMGU0NjYzMCwgMjAyNS8xMi8wOS0wMjoxMToyMyAgICAgICAgIj4gPHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj4gPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvIiB4bWxuczpkYz0iaHR0cDovL3B1cmwub3JnL2RjL2VsZW1lbnRzLzEuMS8iIHhtbG5zOnBob3Rvc2hvcD0iaHR0cDovL25zLmFkb2JlLmNvbS9waG90b3Nob3AvMS4wLyIgeG1sbnM6eG1wTU09Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9tbS8iIHhtbG5zOnN0RXZ0PSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvc1R5cGUvUmVzb3VyY2VFdmVudCMiIHhtbG5zOnN0UmVmPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvc1R5cGUvUmVzb3VyY2VSZWYjIiB4bXA6Q3JlYXRvclRvb2w9IkFkb2JlIFBob3Rvc2hvcCAyMS4yIChXaW5kb3dzKSIgeG1wOkNyZWF0ZURhdGU9IjIwMjQtMTAtMThUMTg6MDQ6MTErMDI6MDAiIHhtcDpNb2RpZnlEYXRlPSIyMDI2LTA2LTE1VDEyOjE5OjU3LTA0OjAwIiB4bXA6TWV0YWRhdGFEYXRlPSIyMDI2LTA2LTE1VDEyOjE5OjU3LTA0OjAwIiBkYzpmb3JtYXQ9ImltYWdlL3BuZyIgcGhvdG9zaG9wOkNvbG9yTW9kZT0iMyIgeG1wTU06SW5zdGFuY2VJRD0ieG1wLmlpZDozZmQ3NmY0MC1iZDRlLTQyZmYtYTA3MC05OTkzZTliOTIxZDgiIHhtcE1NOkRvY3VtZW50SUQ9ImFkb2JlOmRvY2lkOnBob3Rvc2hvcDo4MzgzODliMy1iNzY5LTg4NDAtODZhMS0xNGI4NzhiNjM3YTkiIHhtcE1NOk9yaWdpbmFsRG9jdW1lbnRJRD0ieG1wLmRpZDo0ZjNhOWRhYy0wZDk4LWU0NDktOGY3OC02ODcwOGViYjZjYzgiPiA8eG1wTU06SGlzdG9yeT4gPHJkZjpTZXE+IDxyZGY6bGkgc3RFdnQ6YWN0aW9uPSJjcmVhdGVkIiBzdEV2dDppbnN0YW5jZUlEPSJ4bXAuaWlkOjRmM2E5ZGFjLTBkOTgtZTQ0OS04Zjc4LTY4NzA4ZWJiNmNjOCIgc3RFdnQ6d2hlbj0iMjAyNC0xMC0xOFQxODowNDoxMSswMjowMCIgc3RFdnQ6c29mdHdhcmVBZ2VudD0iQWRvYmUgUGhvdG9zaG9wIDIxLjIgKFdpbmRvd3MpIi8+IDxyZGY6bGkgc3RFdnQ6YWN0aW9uPSJzYXZlZCIgc3RFdnQ6aW5zdGFuY2VJRD0ieG1wLmlpZDpkODgwY2U5OC05MjAxLTA4NGEtODQwYS1hNWUzNmM1MDAyZWYiIHN0RXZ0OndoZW49IjIwMjQtMTAtMThUMTg6MTI6NTMrMDI6MDAiIHN0RXZ0OnNvZnR3YXJlQWdlbnQ9IkFkb2JlIFBob3Rvc2hvcCAyMS4yIChXaW5kb3dzKSIgc3RFdnQ6Y2hhbmdlZD0iLyIvPiA8cmRmOmxpIHN0RXZ0OmFjdGlvbj0ic2F2ZWQiIHN0RXZ0Omluc3RhbmNlSUQ9InhtcC5paWQ6MThiMTY3NWEtZWMwZS0wOTQ1LTkzNDUtYTRmMGQzYjc0OWYyIiBzdEV2dDp3aGVuPSIyMDI0LTEwLTIyVDIxOjUyOjI1KzAyOjAwIiBzdEV2dDpzb2Z0d2FyZUFnZW50PSJBZG9iZSBQaG90b3Nob3AgMjEuMiAoV2luZG93cykiIHN0RXZ0OmNoYW5nZWQ9Ii8iLz4gPHJkZjpsaSBzdEV2dDphY3Rpb249ImRlcml2ZWQiIHN0RXZ0OnBhcmFtZXRlcnM9ImNvbnZlcnRlZCBmcm9tIGltYWdlL3BuZyB0byBkb2N1bWVudC92bmQuYWRvYmUuY3BzZCtkY3giLz4gPHJkZjpsaSBzdEV2dDphY3Rpb249InNhdmVkIiBzdEV2dDppbnN0YW5jZUlEPSJ4bXAuaWlkOjY1NDJmOGRiLWU2NmQtNDdkYi05NzczLWQ5NWE2NDAwZDZkMiIgc3RFdnQ6d2hlbj0iMjAyNi0wNi0xNVQxMjoxOTozMi0wNDowMCIgc3RFdnQ6c29mdHdhcmVBZ2VudD0iQWRvYmUgUGhvdG9zaG9wIFdlYiAoMjAyNi4xMS4wLjAgYTA2NGQwN2Q4MDgpIChTYWZhcmkpIiBzdEV2dDpjaGFuZ2VkPSIvIi8+IDxyZGY6bGkgc3RFdnQ6YWN0aW9uPSJzYXZlZCIgc3RFdnQ6aW5zdGFuY2VJRD0ieG1wLmlpZDoyMmRiZWIyYi0zZjJjLTQxNDQtOWIzYi1jMTRlZGM4YjA2ZDgiIHN0RXZ0OndoZW49IjIwMjYtMDYtMTVUMTI6MTk6NTctMDQ6MDAiIHN0RXZ0OnNvZnR3YXJlQWdlbnQ9IkFkb2JlIFBob3Rvc2hvcCBXZWIgKDIwMjYuMTEuMC4wIGEwNjRkMDdkODA4KSAoU2FmYXJpKSIgc3RFdnQ6Y2hhbmdlZD0iLyIvPiA8cmRmOmxpIHN0RXZ0OmFjdGlvbj0iY29udmVydGVkIiBzdEV2dDpwYXJhbWV0ZXJzPSJmcm9tIGRvY3VtZW50L3ZuZC5hZG9iZS5jcHNkK2RjeCB0byBpbWFnZS9wbmciLz4gPHJkZjpsaSBzdEV2dDphY3Rpb249ImRlcml2ZWQiIHN0RXZ0OnBhcmFtZXRlcnM9ImNvbnZlcnRlZCBmcm9tIGRvY3VtZW50L3ZuZC5hZG9iZS5jcHNkK2RjeCB0byBpbWFnZS9wbmciLz4gPHJkZjpsaSBzdEV2dDphY3Rpb249InNhdmVkIiBzdEV2dDppbnN0YW5jZUlEPSJ4bXAuaWlkOjNmZDc2ZjQwLWJkNGUtNDJmZi1hMDcwLTk5OTNlOWI5MjFkOCIgc3RFdnQ6d2hlbj0iMjAyNi0wNi0xNVQxMjoxOTo1Ny0wNDowMCIgc3RFdnQ6c29mdHdhcmVBZ2VudD0iQWRvYmUgUGhvdG9zaG9wIFdlYiAoMjAyNi4xMS4wLjAgYTA2NGQwN2Q4MDgpIChTYWZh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" alt="BME" />
+        <div class="co">
+          <div class="grp">Consignor</div>
+          <b>BME Mining Canada Inc.</b><br/>2736 Belisle Dr.<br/>Val Caron, ON, P3N 1B3<br/>Tel: (705) 897-4971
+        </div>
+      </div>
+      <div class="doc">
+        <div class="f"><span class="k">Date</span><span class="v">${esc(f.date)}</span></div>
+        <div class="f"><span class="k">BOL No.</span><span class="v">${esc(state.number)}</span></div>
+        ${f.po?`<div class="f"><span class="k">PO No.</span><span class="v">${esc(f.po)}</span></div>`:""}
+      </div>
+    </div>
+    <div class="parties">
+      <div class="col">
+        <div class="field"><span class="lbl">Shipped from</span><div class="box mid">${esc(f.from)}</div></div>
+        <div class="field"><span class="lbl">Ship to (consignee) — name &amp; delivery address</span><div class="box addr">${esc(f.to)}</div></div>
+      </div>
+      <div class="col">
+        <div class="field"><span class="lbl">Truck #</span><div class="box mid">${esc(f.truck)}</div></div>
+        <div class="field"><span class="lbl">Trailer #</span><div class="box mid">${esc(f.trailer)}</div></div>
+      </div>
+    </div>
+    <table>
+      <caption>Dangerous goods description</caption>
+      <thead><tr>
+        <th>UN No.</th><th>Shipping name</th><th class="num">Class</th><th class="num">PG</th>
+        <th>Product description</th><th class="num"># Packages</th><th class="num">Quantity</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="footrow">
+      <div class="box2"><div class="placards"><div class="ttl">Placards applied (check if applicable)</div>${placards}</div></div>
+      <div class="box2"><div class="totals">
+        <div class="t"><div class="tk">Total packages</div><div class="tv">${nf(totPkg)}</div></div>
+        <div class="t"><div class="tk">Total quantity</div><div class="tv">${nf(totQty)}</div></div>
+        ${f.neq?`<div class="t opt"><div class="tk">Total NEQ</div><div class="tv">${totNeq.toFixed(2)} kg</div></div>`:""}
+      </div></div>
+    </div>
+    <div class="erap">
+      <div><b>24-Hour Number:</b> 1-888-CAN-UTEC (226-8832) or (*666 from cell phone)<br/>CANUTEC (Canadian Transport Emergency Centre) — "use in case of a dangerous goods emergency"</div>
+      <div class="ref">ERAP Reference #: <b>2-0781</b><br/>ERAP Activation Number: <b>1-800-877-0985</b></div>
+    </div>
+    <div class="cert">
+      <div class="h">Consignor's Certification</div>
+      <p>"I hereby declare that the contents of this consignment are fully and accurately described above by the proper shipping name, are properly classified and packaged, have dangerous goods safety marks properly affixed or displayed on them, and are in all respects in proper condition for transport according to the Transportation of Dangerous Goods Regulations."</p>
+    </div>
+    <div class="signs">
+      <div class="s">
+        <div class="role">Consignor</div>
+        <div class="sigline"><div class="l"><div class="cap">Print name</div><div class="u">${esc(f.consignor)}</div></div></div>
+        <div class="sigline"><div class="l"><div class="cap">Signature</div><div class="u"></div></div><div class="l" style="max-width:32mm"><div class="cap">Date</div><div class="u">${esc(f.date)}</div></div></div>
+      </div>
+      <div class="s">
+        <div class="role">Driver / carrier / consignee</div>
+        <div class="sigline"><div class="l"><div class="cap">Name</div><div class="u">${esc(f.driver)}</div></div></div>
+        <div class="sigline"><div class="l"><div class="cap">Signature</div><div class="u"></div></div><div class="l" style="max-width:32mm"><div class="cap">Date</div><div class="u"></div></div></div>
+      </div>
+    </div>`;
+}
+
+function render(){ renderLines(); renderDoc(); }
+
+/* ── Events ────────────────────────────────────────────────────── */
+document.addEventListener("input", (e)=>{
+  const t = e.target;
+  if (t.dataset && t.dataset.k !== undefined && t.dataset.i !== undefined){
+    const i = +t.dataset.i, k = t.dataset.k;
+    if (k === "preset"){
+      state.lines[i].preset = t.value;
+      const p = PRESETS[+t.value];
+      if (p){ Object.assign(state.lines[i], { un:p.un, name:p.name, cls:p.cls, pg:p.pg, nem:p.nem }); }
+      render();
+    } else {
+      state.lines[i][k] = t.value;
+      renderDoc();
+      if (k === "quantity" || k === "nem"){ renderLines(); } // refresh line-NEQ hint
+    }
+    return;
+  }
+  renderDoc(); // header fields
+});
+document.addEventListener("click", (e)=>{
+  const rm = e.target.closest("[data-rm]");
+  if (rm){ state.lines.splice(+rm.dataset.rm,1); if(!state.lines.length) state.lines=[blankLine()]; render(); }
+});
+$("addBtn").onclick = ()=>{ if(state.lines.length<MAX_LINES){ state.lines.push(blankLine()); render(); } };
+$("printBtn").onclick = ()=> window.print();
+$("regenBtn").onclick = ()=>{ state.number = genNumber(); renderDoc(); };
+$("newBtn").onclick = ()=>{
+  if(!confirm("Clear this BOL and start fresh?")) return;
+  ["f_po","f_to","f_truck","f_trailer","f_consignor","f_driver"].forEach(id=>$(id).value="");
+  $("f_from").value = "Nairn Det Plant"; $("f_neq").checked = true;
+  $("f_date").value = new Date().toISOString().slice(0,10);
+  state.lines = [blankLine()]; state.number = genNumber(); render();
+};
+
+/* init */
+$("f_date").value = new Date().toISOString().slice(0,10);
+state.number = genNumber();
+render();
+</script>
+</body>
+</html>
