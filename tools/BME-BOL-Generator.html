@@ -170,7 +170,7 @@
     </div>
     <div class="hint" style="margin-bottom:10px;">Pick a <b>product</b> to auto-fill the UN number, shipping name, class &amp; PG — then set the quantity and packages. Or choose <b>Custom</b> and type it all yourself. Every field is editable. Max 10 lines.</div>
     <div id="lines"></div>
-    <div class="warn">⚠️ <b>Verify classifications against the product SDS / shipping approval before use.</b> The presets reflect BME's current product set; confirm the UN number, class and NEQ are correct for what you're actually shipping (especially INNOVEX emulsion — preset as 1.5D / UN 0332).</div>
+    <div class="warn">⚠️ <b>Always confirm the classification matches the product SDS for what you're actually shipping.</b> Presets (per manufacturer SDS): Axxis electronic dets · ViperDet MS Dual/QS non-electric · INNOVEX emulsion 1.5D/UN 0332 · Primacord det cord 1.1D/UN 0065 · boosters 1.1D/UN 0042. <b>NEQ</b> auto-calculates from qty × NEM for detonators; for det cord (by length), boosters and bulk emulsion, type the NEQ (kg) in directly.</div>
   </div>
 </div>
 
@@ -192,6 +192,8 @@ const PRESETS = [
   { label:"ViperDet QS (non-electric) — 1.4S",            un:"UN 0500", name:"DETONATOR ASSEMBLIES, NON-ELECTRIC", cls:"1.4S", pg:"II", nem:0.25 },
   { label:"ViperDet QS (non-electric) — 1.1B",            un:"UN 0360", name:"DETONATOR ASSEMBLIES, NON-ELECTRIC", cls:"1.1B", pg:"II", nem:0.25 },
   { label:"INNOVEX emulsion (BME) — 1.5D  [qty in kg]",   un:"UN 0332", name:"EXPLOSIVE, BLASTING, TYPE E",        cls:"1.5D", pg:"II", nem:1000 },
+  { label:"Primacord detonating cord — 1.1D",             un:"UN 0065", name:"CORD, DETONATING, FLEXIBLE",         cls:"1.1D", pg:"II", nem:0 },
+  { label:"Booster, e.g. Trojan Stinger — 1.1D",          un:"UN 0042", name:"BOOSTERS WITHOUT DETONATOR",         cls:"1.1D", pg:"II", nem:0 },
 ];
 
 const MAX_LINES = 10;
@@ -203,7 +205,9 @@ let state = {
   number: "",
   lines: [ blankLine() ],
 };
-function blankLine(){ return { preset:"", un:"", name:"", cls:"", pg:"II", desc:"", packages:"", quantity:"", nem:0 }; }
+function blankLine(){ return { preset:"", un:"", name:"", cls:"", pg:"II", desc:"", packages:"", quantity:"", nem:0, neq:"", neqManual:false }; }
+function autoNeq(ln){ return ((+ln.quantity||0)*(+ln.nem||0))/1000; }           // kg, from qty × NEM g/unit
+function effNeq(ln){ return ln.neqManual ? (+ln.neq||0) : autoNeq(ln); }        // effective NEQ used on the doc
 
 /* BOL number: year + random (so every copy makes unique numbers, no server). */
 function genNumber(){
@@ -240,8 +244,8 @@ function renderLines(){
         <label class="f c6"><span class="lab" style="font-size:10px">Product description</span><input data-k="desc" data-i="${i}" value="${esc(ln.desc)}" placeholder="e.g. Titanium 20.0m" /></label>
         <label class="f c3"><span class="lab" style="font-size:10px"># Packages</span><input data-k="packages" data-i="${i}" type="number" min="0" value="${esc(ln.packages)}" /></label>
         <label class="f c3"><span class="lab" style="font-size:10px">Quantity</span><input data-k="quantity" data-i="${i}" type="number" min="0" value="${esc(ln.quantity)}" /></label>
-        <label class="f c3"><span class="lab" style="font-size:10px">NEM g/unit (for NEQ)</span><input data-k="nem" data-i="${i}" type="number" min="0" step="0.01" value="${esc(ln.nem)}" /></label>
-        <div class="c3" style="display:flex; align-items:flex-end;"><span class="hint">Line NEQ: <b>${(( (+ln.quantity||0)*(+ln.nem||0))/1000).toFixed(2)} kg</b></span></div>
+        <label class="f c3"><span class="lab" style="font-size:10px">NEM g/unit</span><input data-k="nem" data-i="${i}" type="number" min="0" step="0.01" value="${esc(ln.nem)}" title="Net explosive mass per unit — auto-calcs the line NEQ" /></label>
+        <label class="f c3"><span class="lab" style="font-size:10px">NEQ (kg) · ${ln.neqManual?'manual':'auto'}</span><input data-k="neq" data-i="${i}" type="number" min="0" step="0.001" value="${esc(ln.neqManual ? ln.neq : autoNeq(ln).toFixed(3))}" title="Net explosive quantity for this line (kg). Auto = qty × NEM; type to override (e.g. det cord by metre, boosters, bulk emulsion)." /></label>
       </div>`;
     wrap.appendChild(row);
   });
@@ -264,7 +268,7 @@ function renderDoc(){
   const lines = state.lines.filter(l => l.un || l.name || l.desc || l.quantity || l.packages);
   const totPkg = lines.reduce((s,l)=>s+(+l.packages||0),0);
   const totQty = lines.reduce((s,l)=>s+(+l.quantity||0),0);
-  const totNeq = lines.reduce((s,l)=>s+((+l.quantity||0)*(+l.nem||0)),0)/1000;
+  const totNeq = lines.reduce((s,l)=>s+effNeq(l),0);
   const classes = [...new Set(lines.map(l=>l.cls).filter(Boolean))];
   const placardSet = [...new Set(["1.1B","1.4B","1.4S"].concat(classes))];
 
@@ -355,11 +359,18 @@ document.addEventListener("input", (e)=>{
       state.lines[i].preset = t.value;
       const p = PRESETS[+t.value];
       if (p){ Object.assign(state.lines[i], { un:p.un, name:p.name, cls:p.cls, pg:p.pg, nem:p.nem }); }
+      state.lines[i].neqManual = false;                       // preset recalculates NEQ from its NEM
+      state.lines[i].neq = autoNeq(state.lines[i]).toFixed(3);
       render();
     } else {
       state.lines[i][k] = t.value;
+      if (k === "neq"){ state.lines[i].neqManual = true; }     // user typed a NEQ → stop auto-calc for this line
+      if ((k === "quantity" || k === "nem") && !state.lines[i].neqManual){
+        state.lines[i].neq = autoNeq(state.lines[i]).toFixed(3);          // recalc NEQ live
+        const nq = document.querySelector('input[data-k="neq"][data-i="'+i+'"]');
+        if (nq && nq !== t) nq.value = state.lines[i].neq;                // update field without rebuilding (keeps focus)
+      }
       renderDoc();
-      if (k === "quantity" || k === "nem"){ renderLines(); } // refresh line-NEQ hint
     }
     return;
   }
