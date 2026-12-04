@@ -5,7 +5,7 @@ import Image from "next/image";
 import {
   LayoutDashboard, Users, Package, Boxes, Wrench, Scale, RefreshCw, AlertCircle, AlertTriangle,
   CheckCircle2, Search, Download, Factory, ArrowRightLeft, Target, PackageCheck, Flame, ShieldCheck,
-  CalendarRange, Wrench as WrenchIcon, ClipboardCheck, Receipt, Clock, X, Hash, LogOut, Trash2, BookOpen, Printer, FileText,
+  CalendarRange, Wrench as WrenchIcon, ClipboardCheck, Receipt, Clock, X, Hash, LogOut, Trash2, BookOpen, Printer, FileText, UserCheck,
   FileDown, Copy, Check, History,
 } from "lucide-react";
 import { api, driveThumbUrl, type InventoryItem, type Transaction, type User, type DailyTarget, type QcCheck, type Decon, type BatchContent, type HoldingContent, type ManufacturableLength, type RefRow, type IssuedBol, type Signature, type Ticket, type TicketEvent, type ShiftReport, type Capability, type ReturnDismissal } from "@/lib/api";
@@ -36,6 +36,7 @@ import { buildMonthlyReport } from "@/lib/report";
 import { BolView } from "@/components/bol-view";
 import { ReturnsView } from "@/components/returns-view";
 import { ManualBolsView } from "@/components/manual-bols-view";
+import { VisitorsView } from "@/components/visitors-view";
 import { ReceivedView } from "@/components/received-view";
 import { SnapshotsView } from "@/components/snapshots-view";
 import { TYPE_COLOURS } from "@/lib/colors";
@@ -58,6 +59,7 @@ const VIEWS = [
   { id: "destruction", label: "Destruction & Waste", icon: Trash2 },
   { id: "sales", label: "Sales History", icon: Receipt },
   { id: "bol", label: "Bill of Lading & Returns", icon: FileText },
+  { id: "visitors", label: "Visitor Log", icon: UserCheck },
   { id: "stock", label: "Filtered Inventory", icon: Search },
   { id: "recon", label: "Reconciliation", icon: Scale },
   { id: "maint", label: "Maintenance Stores", icon: Wrench },
@@ -304,6 +306,7 @@ export default function Dashboard() {
               {view === "destruction" && <DestructionView items={items} txns={txns} contents={batchContents} range={range} rangeLabel={rangeLabel} />}
               {view === "sales" && <SalesHistoryView items={items} txns={txns} range={range} rangeLabel={rangeLabel} onSaved={reloadLive} onNavigate={setView} />}
               {view === "bol" && <><BolView items={items} txns={txns} /><ReturnsView items={items} txns={txns} /><ManualBolsView /></>}
+              {view === "visitors" && <VisitorsView />}
               {view === "stock" && <StockView items={items} tv={tv} />}
               {view === "recon" && <ReconView items={items} txns={txns} contents={batchContents} range={range} rangeLabel={rangeLabel} />}
               {view === "maint" && <MaintenanceView items={items} />}

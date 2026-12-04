@@ -63,7 +63,10 @@ function doGet(e) {
       case 'snapshots':     return _json(snapshots_());
       case 'snapshotCsv':   return _json(snapshotCsv_(params.tab));
       case 'manualBols':    return _json(manualBols_());
-      default:              return _json({ error: 'unknown action', actions: ['stockOnHand', 'transactions', 'users', 'targets', 'batchContents', 'manufacturableLengths', 'manufacturingReference', 'bols', 'returns', 'returnDismissals', 'signatures', 'snapshots', 'snapshotCsv', 'manualBols'] });
+      case 'visitorRoster': return _json(visitorRoster_());
+      case 'visitorsOnSite': return _json(visitorsOnSite_());
+      case 'visitors':      return _json(visitors_());
+      default:              return _json({ error: 'unknown action', actions: ['stockOnHand', 'transactions', 'users', 'targets', 'batchContents', 'manufacturableLengths', 'manufacturingReference', 'bols', 'returns', 'returnDismissals', 'signatures', 'snapshots', 'snapshotCsv', 'manualBols', 'visitorRoster', 'visitorsOnSite', 'visitors'] });
     }
   } catch (err) {
     return _json({ error: String(err && err.message || err) });
@@ -82,6 +85,8 @@ function doPost(e) {
     if (body.action === 'correctBol') return _json(correctBol_(body));
     if (body.action === 'logManualBol') return _json(logManualBol_(body));
     if (body.action === 'voidManualBol') return _json(voidManualBol_(body));
+    if (body.action === 'signVisitorIn') return _json(signVisitorIn_(body));
+    if (body.action === 'signVisitorOut') return _json(signVisitorOut_(body));
     if (body.action === 'createSnapshot') return _json(createSnapshot_(body));
     if (body.action === 'createReturn') return _json(createReturn_(body));
     if (body.action === 'dismissReturn') return _json(dismissReturn_(body));
@@ -302,6 +307,136 @@ function manualBols_() {
       consignor_sig: str_(r['Consignor_Sig'])
     };
   }) };
+}
+
+// ── Visitor / staff sign-in register (kitchen kiosk) ─────────────────────────
+// A tablet by the kitchen signs visitors AND plant staff in and out, for a live
+// "who's on site" roll-call (emergencies) and a visit history. The kiosk
+// (web/public/visitors.html, served at the dashboard domain) POSTs here; the
+// dashboard shows the log read-only.
+//   Visitor_Log       — one row per sign-in; sign-out stamps the same row.
+//   Visitor_Directory — frequent external visitors the office pre-loads (name,
+//                       company, usual host) so they're one tap. Plant-staff names
+//                       come from User_Management (names only — never PINs).
+var VISITOR_LOG_HEADERS = ['Entry_ID', 'Type', 'Name', 'Company', 'Purpose', 'Host',
+  'Sign_In_At', 'Sign_Out_At', 'Status', 'Date', 'Initial_Sig', 'Source'];
+var VISITOR_DIR_HEADERS = ['Name', 'Company', 'Default_Host', 'Active'];
+
+function signVisitorIn_(b) {
+  var name = String(b.name || '').trim();
+  if (!name) return { error: 'name required' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var ss = _ss();
+    var sh = ss.getSheetByName('Visitor_Log');
+    if (!sh) { sh = ss.insertSheet('Visitor_Log'); sh.appendRow(VISITOR_LOG_HEADERS); }
+    var tz = ss.getSpreadsheetTimeZone();
+    var now = new Date();
+    var entryId = 'V' + Utilities.formatDate(now, tz, 'yyyyMMddHHmmss') + '-' + Math.floor(Math.random() * 900 + 100);
+    var at = Utilities.formatDate(now, tz, 'M/d/yyyy H:mm:ss');
+    var day = Utilities.formatDate(now, tz, 'M/d/yyyy');
+    sh.appendRow([entryId, String(b.type || 'Visitor'), name, String(b.company || ''), String(b.purpose || ''),
+      String(b.host || ''), at, '', 'On-Site', day, String(b.initial_sig || ''), 'kiosk']);
+    return { entry_id: entryId, name: name, sign_in_at: at };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function signVisitorOut_(b) {
+  var id = String(b.entry_id || '').trim();
+  if (!id) return { error: 'entry_id required' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var sh = _ss().getSheetByName('Visitor_Log');
+    if (!sh) return { error: 'no visitor log' };
+    var data = sh.getDataRange().getValues();
+    var cOut = VISITOR_LOG_HEADERS.indexOf('Sign_Out_At'), cStatus = VISITOR_LOG_HEADERS.indexOf('Status');
+    var tz = _ss().getSpreadsheetTimeZone();
+    var at = Utilities.formatDate(new Date(), tz, 'M/d/yyyy H:mm:ss');
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][0] || '').trim() !== id) continue;
+      if (String(data[i][cStatus] || '').toLowerCase() === 'signed-out') return { entry_id: id, already: true, sign_out_at: String(data[i][cOut]) };
+      sh.getRange(i + 1, cOut + 1).setValue(at);
+      sh.getRange(i + 1, cStatus + 1).setValue('Signed-Out');
+      return { entry_id: id, name: String(data[i][VISITOR_LOG_HEADERS.indexOf('Name')]), sign_out_at: at };
+    }
+    return { error: 'entry ' + id + ' not found' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Names for the kiosk dropdowns. Staff = Active User_Management names (NO PINs).
+// Visitors = the curated Visitor_Directory MERGED with everyone who has signed in
+// before (learned from Visitor_Log), deduped by name, newest company/host winning
+// — so a returning visitor just taps their name.
+function visitorRoster_() {
+  var ss = _ss();
+  // Staff (names only — PINs never leave the sheet).
+  var staff = [];
+  if (ss.getSheetByName('User_Management')) {
+    readTab_('User_Management').forEach(function (r) {
+      var nm = str_(r['Name']);
+      if (nm && /true|yes|active|^1$/i.test(String(r['Active']))) staff.push(nm);
+    });
+  }
+  staff.sort(function (a, b) { return a.toLowerCase().localeCompare(b.toLowerCase()); });
+
+  // Visitors: curated directory first, then learned from the log.
+  var byName = {}; var order = [];
+  var push = function (name, company, host) {
+    name = String(name || '').trim(); if (!name) return;
+    var k = name.toLowerCase();
+    if (!byName[k]) { byName[k] = { name: name, company: '', host: '' }; order.push(k); }
+    if (company) byName[k].company = String(company).trim();
+    if (host) byName[k].host = String(host).trim();
+  };
+  // Create the directory tab (headers only) on first call so the office can fill it.
+  var dir = ss.getSheetByName('Visitor_Directory');
+  if (!dir) { dir = ss.insertSheet('Visitor_Directory'); dir.appendRow(VISITOR_DIR_HEADERS); }
+  readTab_('Visitor_Directory').forEach(function (r) {
+    if (/false|no|^0$|inactive/i.test(String(r['Active'] == null ? '' : r['Active']))) return;
+    push(str_(r['Name']), str_(r['Company']), str_(r['Default_Host']));
+  });
+  // Learned from past sign-ins (visitors only; staff come from User_Management).
+  if (ss.getSheetByName('Visitor_Log')) {
+    readTab_('Visitor_Log').forEach(function (r) {
+      if (String(r['Type'] || '').toLowerCase() === 'plant staff') return;
+      push(str_(r['Name']), str_(r['Company']), str_(r['Host']));
+    });
+  }
+  var directory = order.map(function (k) { return byName[k]; })
+    .sort(function (a, b) { return a.name.toLowerCase().localeCompare(b.name.toLowerCase()); });
+
+  return { staff: staff, directory: directory };
+}
+
+// Live "who's on site" list (Status = On-Site). Lean — no signatures.
+function visitorsOnSite_() {
+  if (!_ss().getSheetByName('Visitor_Log')) return { items: [] };
+  var items = readTab_('Visitor_Log').filter(function (r) {
+    return String(r['Status'] || '').toLowerCase() === 'on-site';
+  }).map(function (r) {
+    return { entry_id: str_(r['Entry_ID']), type: str_(r['Type']), name: str_(r['Name']),
+      company: str_(r['Company']), host: str_(r['Host']), sign_in_at: localTs_(r['Sign_In_At']) };
+  });
+  return { items: items };
+}
+
+// Full visit history for the dashboard (lean — omits the stored signature so the
+// payload stays small even over thousands of visits).
+function visitors_() {
+  if (!_ss().getSheetByName('Visitor_Log')) return { items: [] };
+  var items = readTab_('Visitor_Log').map(function (r) {
+    return { entry_id: str_(r['Entry_ID']), type: str_(r['Type']), name: str_(r['Name']),
+      company: str_(r['Company']), purpose: str_(r['Purpose']), host: str_(r['Host']),
+      sign_in_at: localTs_(r['Sign_In_At']), sign_out_at: localTs_(r['Sign_Out_At']),
+      status: str_(r['Status']) || 'On-Site', date: str_(r['Date']) };
+  }).filter(function (v) { return v.entry_id; });
+  return { items: items };
 }
 
 // ── Month-end inventory snapshots (immutable audit record) ───────────────────

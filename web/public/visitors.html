@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Nairn Det Plant — Sign In / Out</title>
+<style>
+  :root{
+    --bg:#0f172a; --card:#ffffff; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0;
+    --accent:#1d4ed8; --accent-ink:#ffffff; --ok:#15803d; --warn:#b45309; --danger:#b91c1c; --soft:#f1f5f9;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ margin:0; height:100%; }
+  body{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    background:linear-gradient(160deg,#0f172a,#1e293b); color:var(--ink); overflow:hidden; }
+  .wrap{ height:100%; display:flex; flex-direction:column; max-width:900px; margin:0 auto; padding:16px; }
+  header{ display:flex; align-items:center; gap:14px; color:#e2e8f0; padding:6px 8px 14px; }
+  header img{ height:56px; width:auto; }
+  header .ttl{ font-weight:800; font-size:18px; letter-spacing:.01em; line-height:1.1; }
+  header .sub{ font-size:12px; color:#94a3b8; }
+  header .spacer{ flex:1; }
+  .pill{ font-size:13px; font-weight:700; padding:6px 12px; border-radius:999px; background:rgba(255,255,255,.1); color:#e2e8f0; }
+  .pill.on{ background:rgba(21,128,61,.25); color:#bbf7d0; }
+  .dot{ display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; vertical-align:middle; background:#22c55e; }
+  .dot.off{ background:#f59e0b; }
+  .card{ background:var(--card); border-radius:20px; flex:1; padding:26px; overflow:auto; box-shadow:0 20px 60px rgba(0,0,0,.35); }
+  h1{ margin:0 0 4px; font-size:28px; }
+  .lead{ color:var(--muted); font-size:16px; margin:0 0 22px; }
+  .grid2{ display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:640px){ .grid2{ grid-template-columns:1fr; } }
+  button{ font-family:inherit; cursor:pointer; }
+  .big{ display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px;
+    min-height:160px; border-radius:18px; border:2px solid var(--line); background:var(--soft); color:var(--ink);
+    font-size:24px; font-weight:800; }
+  .big.accent{ background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  .big .ico{ font-size:40px; line-height:1; }
+  .big .hint{ font-size:13px; font-weight:500; opacity:.8; }
+  .row{ display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  .btn{ border:1.5px solid var(--line); background:#fff; color:var(--ink); border-radius:12px; padding:14px 18px; font-size:16px; font-weight:700; }
+  .btn.accent{ background:var(--accent); color:#fff; border-color:var(--accent); }
+  .btn.ghost{ background:var(--soft); }
+  .btn.lg{ font-size:20px; padding:18px 26px; }
+  .btn:disabled{ opacity:.5; }
+  .search{ width:100%; font-size:20px; padding:16px; border:2px solid var(--line); border-radius:14px; margin-bottom:14px; }
+  .list{ display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  @media (max-width:640px){ .list{ grid-template-columns:1fr; } }
+  .name{ text-align:left; border:1.5px solid var(--line); background:#fff; border-radius:14px; padding:18px; font-size:19px; font-weight:700; }
+  .name .meta{ display:block; font-size:13px; font-weight:500; color:var(--muted); margin-top:3px; }
+  .name:active{ background:var(--soft); }
+  .field{ margin-bottom:16px; }
+  .field label{ display:block; font-size:14px; font-weight:700; color:var(--muted); margin-bottom:6px; }
+  .field input{ width:100%; font-size:20px; padding:14px; border:2px solid var(--line); border-radius:12px; }
+  .two{ display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  @media (max-width:640px){ .two{ grid-template-columns:1fr; } }
+  .back{ background:none; border:none; color:var(--accent); font-size:16px; font-weight:700; padding:6px 2px; margin-bottom:10px; }
+  .sigwrap{ margin-top:4px; }
+  canvas{ width:100%; height:150px; border:2px solid var(--line); border-radius:12px; background:#fff; touch-action:none; display:block; }
+  .note{ background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:12px; padding:14px 16px; font-size:15px; margin:14px 0; line-height:1.4; }
+  .done{ text-align:center; padding:30px 10px; }
+  .done .tick{ font-size:64px; }
+  .done h2{ font-size:30px; margin:12px 0 6px; }
+  .done p{ font-size:18px; color:var(--muted); margin:0; }
+  .muted{ color:var(--muted); font-size:14px; }
+  .banner{ background:#fef3c7; border:1px solid #fcd34d; color:#92400e; border-radius:10px; padding:8px 12px; font-size:13px; margin-bottom:12px; display:none; }
+  .empty{ text-align:center; color:var(--muted); padding:40px 10px; font-size:17px; }
+  .hidden{ display:none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="/bme_logo_v2.png" alt="BME" onerror="this.style.display='none'" />
+    <div>
+      <div class="ttl">Nairn Det Plant</div>
+      <div class="sub">Visitor &amp; staff sign-in</div>
+    </div>
+    <div class="spacer"></div>
+    <div id="clock" class="pill"></div>
+    <div id="onsitePill" class="pill on">0 on site</div>
+  </header>
+
+  <div class="card">
+    <div id="banner" class="banner"></div>
+
+    <!-- HOME -->
+    <section id="s_home">
+      <h1>Welcome to the Nairn Det Plant</h1>
+      <p class="lead">Please sign in on arrival and sign out when you leave.</p>
+      <div class="grid2">
+        <button class="big accent" data-go="signinType"><span class="ico">→</span> Sign In<span class="hint">Arriving on site</span></button>
+        <button class="big" data-go="signout"><span class="ico">←</span> Sign Out<span class="hint">Leaving site</span></button>
+      </div>
+    </section>
+
+    <!-- SIGN IN: type -->
+    <section id="s_signinType" class="hidden">
+      <button class="back" data-go="home">‹ Back</button>
+      <h1>Are you plant staff or a visitor?</h1>
+      <div class="grid2" style="margin-top:14px;">
+        <button class="big" data-stafftype><span class="ico">👷</span> Plant Staff<span class="hint">You work here</span></button>
+        <button class="big" data-visitortype><span class="ico">🧳</span> Visitor<span class="hint">Contractor, vendor, guest</span></button>
+      </div>
+    </section>
+
+    <!-- SIGN IN: pick staff -->
+    <section id="s_staffPick" class="hidden">
+      <button class="back" data-go="signinType">‹ Back</button>
+      <h1>Find your name</h1>
+      <input id="staffSearch" class="search" placeholder="Start typing your name…" autocomplete="off" />
+      <div id="staffList" class="list"></div>
+    </section>
+
+    <!-- SIGN IN: pick returning visitor -->
+    <section id="s_visitorPick" class="hidden">
+      <button class="back" data-go="signinType">‹ Back</button>
+      <h1>Have you visited before?</h1>
+      <input id="visitorSearch" class="search" placeholder="Start typing your name…" autocomplete="off" />
+      <div class="row" style="margin-bottom:12px;">
+        <button class="btn accent lg" data-newvisitor>+ I'm new / not listed</button>
+      </div>
+      <div id="visitorList" class="list"></div>
+    </section>
+
+    <!-- SIGN IN: new visitor details -->
+    <section id="s_visitorNew" class="hidden">
+      <button class="back" data-go="visitorPick">‹ Back</button>
+      <h1 id="visitorNewTitle">Your details</h1>
+      <div class="two">
+        <div class="field"><label>First name</label><input id="v_first" autocomplete="off" /></div>
+        <div class="field"><label>Last name</label><input id="v_last" autocomplete="off" /></div>
+      </div>
+      <div class="field"><label>Company / purpose of visit</label><input id="v_company" autocomplete="off" /></div>
+      <div class="field"><label>BME iMining Canada contact (who are you here to see?)</label><input id="v_host" autocomplete="off" /></div>
+      <div class="note">First time at the Nairn site? Please also sign the <b>Blanding Turtle conservation book</b> on the kitchen table.</div>
+      <div class="sigwrap">
+        <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+          <label class="muted" style="font-weight:700;">Initial / signature (optional)</label>
+          <button class="btn ghost" id="sigClearV" type="button">Clear</button>
+        </div>
+        <canvas id="sigPad" width="760" height="300"></canvas>
+      </div>
+      <div class="row" style="margin-top:18px; justify-content:flex-end;">
+        <button class="btn lg accent" id="doVisitorIn">Sign In</button>
+      </div>
+    </section>
+
+    <!-- SIGN OUT -->
+    <section id="s_signout" class="hidden">
+      <button class="back" data-go="home">‹ Back</button>
+      <h1>Tap your name to sign out</h1>
+      <input id="outSearch" class="search" placeholder="Start typing your name…" autocomplete="off" />
+      <div id="outList" class="list"></div>
+      <div id="outEmpty" class="empty hidden">Nobody is signed in right now.</div>
+    </section>
+
+    <!-- DONE -->
+    <section id="s_done" class="hidden">
+      <div class="done">
+        <div class="tick" id="doneTick">✓</div>
+        <h2 id="doneTitle">Signed in</h2>
+        <p id="doneMsg"></p>
+        <div style="margin-top:22px;"><button class="btn lg accent" data-go="home">Done</button></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+const LEDGER_URL = "https://script.google.com/macros/s/AKfycbwOVPQG3trQgfxk5qnRZtCi-12CFs_hMTGFi5YhgUdIvrdySTPcF4lVT6dBpwSvXXloPQ/exec";
+const $ = (id)=>document.getElementById(id);
+const esc = (s)=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const CACHE = { roster:"vk_roster", onsite:"vk_onsite", at:"vk_cached_at" };
+
+let roster = { staff:[], directory:[] };   // {staff:[names], directory:[{name,company,host}]}
+let onSite = [];                           // [{entry_id,type,name,company,host,sign_in_at}]
+let pickedVisitor = null;                  // prefill when a returning visitor is chosen
+let idleTimer = null;
+
+/* ── Screens ─────────────────────────────────────────── */
+const SCREENS = ["home","signinType","staffPick","visitorPick","visitorNew","signout","done"];
+function show(name){
+  SCREENS.forEach(s=>$("s_"+s).classList.toggle("hidden", s!==name));
+  resetIdle();
+}
+document.addEventListener("click",(e)=>{
+  const go = e.target.closest("[data-go]"); if(go){ show(go.dataset.go); if(go.dataset.go==="signout") renderOut(); return; }
+  if(e.target.closest("[data-stafftype]")){ show("staffPick"); renderStaff(); setTimeout(()=>$("staffSearch").focus(),50); return; }
+  if(e.target.closest("[data-visitortype]")){ show("visitorPick"); renderVisitors(); setTimeout(()=>$("visitorSearch").focus(),50); return; }
+  if(e.target.closest("[data-newvisitor]")){ pickedVisitor=null; openNewVisitor(""); return; }
+});
+
+/* ── Clock + idle reset ──────────────────────────────── */
+function tick(){ const d=new Date(); $("clock").textContent = d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}); }
+setInterval(tick,1000); tick();
+function resetIdle(){ clearTimeout(idleTimer); idleTimer=setTimeout(()=>{ if(!$("s_home").classList.contains("")){ show("home"); } }, 90000); }
+["click","touchstart","keydown"].forEach(ev=>document.addEventListener(ev,resetIdle,{passive:true}));
+
+/* ── Data load (live, with offline cache) ────────────── */
+async function load(){
+  let ok=false;
+  try{
+    const [r,o] = await Promise.all([
+      fetch(LEDGER_URL+"?action=visitorRoster",{cache:"no-store"}).then(x=>x.json()),
+      fetch(LEDGER_URL+"?action=visitorsOnSite",{cache:"no-store"}).then(x=>x.json()),
+    ]);
+    if(r && !r.error){ roster = { staff:r.staff||[], directory:r.directory||[] }; }
+    if(o && !o.error){ onSite = o.items||[]; }
+    ok=true;
+    try{ localStorage.setItem(CACHE.roster,JSON.stringify(roster)); localStorage.setItem(CACHE.onsite,JSON.stringify(onSite)); localStorage.setItem(CACHE.at,new Date().toISOString()); }catch(_){}
+    $("banner").style.display="none";
+  }catch(err){
+    try{
+      roster = JSON.parse(localStorage.getItem(CACHE.roster)||'{"staff":[],"directory":[]}');
+      onSite = JSON.parse(localStorage.getItem(CACHE.onsite)||"[]");
+      const at = localStorage.getItem(CACHE.at);
+      $("banner").textContent = "⚠ Offline — showing the last synced list"+(at?(" from "+new Date(at).toLocaleString("en-GB")):"")+". Sign-ins/outs will need a connection.";
+      $("banner").style.display="block";
+    }catch(_){}
+  }
+  updateOnSitePill();
+  return ok;
+}
+function updateOnSitePill(){ $("onsitePill").innerHTML = '<span class="dot'+(navigator.onLine?'':' off')+'"></span>'+onSite.length+" on site"; }
+window.addEventListener("online",()=>{ load(); }); window.addEventListener("offline",updateOnSitePill);
+
+/* ── Searchable lists ────────────────────────────────── */
+function filterList(items, q, getText){ q=q.trim().toLowerCase(); return q? items.filter(it=>getText(it).toLowerCase().includes(q)) : items; }
+
+function renderStaff(){
+  const q=$("staffSearch").value||"";
+  const rows=filterList(roster.staff,q,n=>n);
+  $("staffList").innerHTML = rows.length? rows.map(n=>`<button class="name" data-staff="${esc(n)}">${esc(n)}</button>`).join("")
+    : `<div class="empty">No matching staff. Check with the office if your name is missing.</div>`;
+}
+$("staffSearch").addEventListener("input",renderStaff);
+$("staffList").addEventListener("click",(e)=>{ const b=e.target.closest("[data-staff]"); if(b) signIn({type:"Plant Staff", name:b.dataset.staff}); });
+
+function renderVisitors(){
+  const q=$("visitorSearch").value||"";
+  const rows=filterList(roster.directory,q,v=>v.name+" "+(v.company||""));
+  $("visitorList").innerHTML = rows.length? rows.map((v,i)=>`<button class="name" data-vi="${i}">${esc(v.name)}${v.company?`<span class="meta">${esc(v.company)}</span>`:""}</button>`).join("")
+    : `<div class="empty">No match — tap <b>“I'm new / not listed”</b> above.</div>`;
+  $("visitorList")._rows = rows;
+}
+$("visitorSearch").addEventListener("input",renderVisitors);
+$("visitorList").addEventListener("click",(e)=>{
+  const b=e.target.closest("[data-vi]"); if(!b) return;
+  const v=$("visitorList")._rows[+b.dataset.vi]; if(!v) return;
+  pickedVisitor=v; openNewVisitor(v.name, v.company, v.host);
+});
+
+function openNewVisitor(prefillName, company, host){
+  const parts=(prefillName||"").trim().split(/\s+/);
+  $("v_first").value = parts.length>1? parts.slice(0,-1).join(" ") : (parts[0]||"");
+  $("v_last").value = parts.length>1? parts[parts.length-1] : "";
+  $("v_company").value = company||"";
+  $("v_host").value = host||"";
+  $("visitorNewTitle").textContent = prefillName? ("Welcome back, "+prefillName.split(/\s+/)[0]) : "Your details";
+  clearSig();
+  show("visitorNew");
+  setTimeout(()=>{ if(!prefillName) $("v_first").focus(); },50);
+}
+
+$("doVisitorIn").addEventListener("click",()=>{
+  const first=$("v_first").value.trim(), last=$("v_last").value.trim();
+  const name=(first+" "+last).trim();
+  if(!name){ alert("Please enter your name."); return; }
+  signIn({ type:"Visitor", name:name, company:$("v_company").value.trim(), host:$("v_host").value.trim(), purpose:$("v_company").value.trim(), initial_sig:getSig() });
+});
+
+/* ── Sign out list ───────────────────────────────────── */
+function renderOut(){
+  const q=$("outSearch").value||"";
+  const rows=filterList(onSite,q,v=>v.name+" "+(v.company||""));
+  $("outEmpty").classList.toggle("hidden", onSite.length>0);
+  $("outList").innerHTML = rows.map(v=>{
+    const t = v.sign_in_at? String(v.sign_in_at).split(" ").slice(-1)[0].slice(0,5):"";
+    return `<button class="name" data-out="${esc(v.entry_id)}">${esc(v.name)}<span class="meta">${esc(v.type)}${v.company?" · "+esc(v.company):""}${t?" · in "+t:""}</span></button>`;
+  }).join("");
+}
+$("outSearch").addEventListener("input",renderOut);
+$("outList").addEventListener("click",(e)=>{
+  const b=e.target.closest("[data-out]"); if(!b) return;
+  const v=onSite.find(x=>x.entry_id===b.dataset.out); if(!v) return;
+  if(confirm("Sign out "+v.name+"?")) signOut(v);
+});
+
+/* ── Write: sign in / out ────────────────────────────── */
+async function post(payload){
+  const res=await fetch(LEDGER_URL,{method:"POST",body:JSON.stringify(payload)});
+  const j=await res.json(); if(j.error) throw new Error(j.error); return j;
+}
+async function signIn(data){
+  try{
+    const j=await post(Object.assign({action:"signVisitorIn"},data));
+    onSite.push({entry_id:j.entry_id,type:data.type,name:data.name,company:data.company||"",host:data.host||"",sign_in_at:j.sign_in_at});
+    try{ localStorage.setItem(CACHE.onsite,JSON.stringify(onSite)); }catch(_){}
+    updateOnSitePill();
+    done("✓","Signed in","Welcome, "+data.name.split(/\s+/)[0]+". Please sign out when you leave.");
+    load();
+  }catch(err){ alert("Couldn't sign in: "+(err.message||err)+"\n\nCheck the tablet's internet connection and try again."); }
+}
+async function signOut(v){
+  try{
+    await post({action:"signVisitorOut",entry_id:v.entry_id});
+    onSite=onSite.filter(x=>x.entry_id!==v.entry_id);
+    try{ localStorage.setItem(CACHE.onsite,JSON.stringify(onSite)); }catch(_){}
+    updateOnSitePill();
+    done("👋","Signed out","Thanks, "+v.name.split(/\s+/)[0]+". Drive safe!");
+    load();
+  }catch(err){ alert("Couldn't sign out: "+(err.message||err)+"\n\nCheck the tablet's internet connection and try again."); }
+}
+function done(tick,title,msg){ $("doneTick").textContent=tick; $("doneTitle").textContent=title; $("doneMsg").textContent=msg; show("done"); setTimeout(()=>{ if(!$("s_done").classList.contains("hidden")) show("home"); }, 6000); }
+
+/* ── Signature pad (optional, trimmed) ───────────────── */
+let sigCtx=null, sigDirty=false;
+(function initSig(){
+  const c=$("sigPad"); if(!c) return; sigCtx=c.getContext("2d");
+  sigCtx.lineWidth=3; sigCtx.lineCap="round"; sigCtx.lineJoin="round"; sigCtx.strokeStyle="#0f172a";
+  let drawing=false,last=null;
+  const pos=(e)=>{ const r=c.getBoundingClientRect(); return {x:(e.clientX-r.left)*(c.width/r.width), y:(e.clientY-r.top)*(c.height/r.height)}; };
+  c.addEventListener("pointerdown",(e)=>{ drawing=true; last=pos(e); try{c.setPointerCapture(e.pointerId);}catch(_){} e.preventDefault(); });
+  c.addEventListener("pointermove",(e)=>{ if(!drawing)return; const p=pos(e); sigCtx.beginPath(); sigCtx.moveTo(last.x,last.y); sigCtx.lineTo(p.x,p.y); sigCtx.stroke(); last=p; sigDirty=true; e.preventDefault(); });
+  const end=()=>{ drawing=false; }; c.addEventListener("pointerup",end); c.addEventListener("pointerleave",end); c.addEventListener("pointercancel",end);
+  $("sigClearV").onclick=clearSig;
+})();
+function clearSig(){ if(sigCtx){ const c=$("sigPad"); sigCtx.clearRect(0,0,c.width,c.height);} sigDirty=false; }
+function getSig(){
+  if(!sigCtx||!sigDirty) return "";
+  const c=$("sigPad"), w=c.width, h=c.height, d=sigCtx.getImageData(0,0,w,h).data;
+  let minX=w,minY=h,maxX=-1,maxY=-1;
+  for(let y=0;y<h;y++){ for(let x=0;x<w;x++){ if(d[(y*w+x)*4+3]>12){ if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y; } } }
+  if(maxX<0) return "";
+  const pad=12; minX=Math.max(0,minX-pad); minY=Math.max(0,minY-pad); maxX=Math.min(w-1,maxX+pad); maxY=Math.min(h-1,maxY+pad);
+  const cw=maxX-minX+1, ch=maxY-minY+1, out=document.createElement("canvas"); out.width=cw; out.height=ch;
+  out.getContext("2d").drawImage(c,minX,minY,cw,ch,0,0,cw,ch);
+  return out.toDataURL("image/png");
+}
+
+/* init */
+show("home");
+load();
+setInterval(()=>{ if($("s_home").classList.contains("hidden")===false || $("s_signout").classList.contains("hidden")===false) load(); }, 60000);
+</script>
+</body>
+</html>

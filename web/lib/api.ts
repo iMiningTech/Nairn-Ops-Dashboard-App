@@ -198,6 +198,14 @@ export type ManualBol = {
   consignor_sig: string;   // optional drawn consignor signature, PNG data URL
 };
 
+// One row of the kitchen-kiosk sign-in register (Visitor_Log). Covers both
+// visitors and plant staff; Status flips On-Site → Signed-Out when they tap out.
+// Lean: the stored signature is never shipped to the dashboard.
+export type Visitor = {
+  entry_id: string; type: string; name: string; company: string; purpose: string; host: string;
+  sign_in_at: string; sign_out_at: string; status: string; date: string;
+};
+
 // An issued Goods Return note, from the Return_Register tab (immutable once
 // written). The inbound twin of IssuedBol — the plant is the consignee here.
 export type IssuedReturn = {
@@ -554,6 +562,14 @@ function mapManualBol(r: Record<string, string>): ManualBol {
   };
 }
 
+function mapVisitorRow(r: Record<string, string>): Visitor {
+  return {
+    entry_id: r["Entry_ID"] ?? "", type: r["Type"] ?? "", name: r["Name"] ?? "", company: r["Company"] ?? "",
+    purpose: r["Purpose"] ?? "", host: r["Host"] ?? "", sign_in_at: r["Sign_In_At"] ?? "",
+    sign_out_at: r["Sign_Out_At"] ?? "", status: r["Status"] || "On-Site", date: r["Date"] ?? "",
+  };
+}
+
 function mapIssuedReturn(r: Record<string, string>): IssuedReturn {
   return {
     rtn_no: r["RTN_No"] ?? "", created_at: r["Created_At"] ?? "", created_by: r["Created_By"] ?? "",
@@ -878,6 +894,23 @@ export const api = {
     const j = await res.json();
     if (j.error) throw new Error(j.error);
     return j;
+  },
+
+  // ── Visitor / staff kiosk sign-in register (read-only in the dashboard) ─────
+  // Prefer a LIVE read (the /exec endpoint) so the "on site now" roll-call is
+  // always current — gviz lags minutes, which matters in an emergency. Falls back
+  // to gviz, then to empty. The Apps Script returns lean rows (no signatures).
+  async visitors(): Promise<{ items: Visitor[] }> {
+    try {
+      if (LIVE_BASE) {
+        const qs = new URLSearchParams({ action: "visitors" });
+        if (API_TOKEN) qs.set("token", API_TOKEN);
+        const res = await fetch(`${LIVE_BASE}?${qs.toString()}`, { cache: "no-store" });
+        const j = await res.json();
+        if (!j.error && Array.isArray(j.items)) return { items: j.items as Visitor[] };
+      }
+      return { items: (await gvizTab("Visitor_Log")).map(mapVisitorRow).filter((v) => v.entry_id) };
+    } catch { return { items: [] }; }
   },
 
   // ── Goods Return register (write-back) — same /exec endpoint as the BOL ─────
