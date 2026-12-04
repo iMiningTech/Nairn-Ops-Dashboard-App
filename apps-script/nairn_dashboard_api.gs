@@ -62,7 +62,8 @@ function doGet(e) {
       case 'signatures':    return _json(signatures_());
       case 'snapshots':     return _json(snapshots_());
       case 'snapshotCsv':   return _json(snapshotCsv_(params.tab));
-      default:              return _json({ error: 'unknown action', actions: ['stockOnHand', 'transactions', 'users', 'targets', 'batchContents', 'manufacturableLengths', 'manufacturingReference', 'bols', 'returns', 'returnDismissals', 'signatures', 'snapshots', 'snapshotCsv'] });
+      case 'manualBols':    return _json(manualBols_());
+      default:              return _json({ error: 'unknown action', actions: ['stockOnHand', 'transactions', 'users', 'targets', 'batchContents', 'manufacturableLengths', 'manufacturingReference', 'bols', 'returns', 'returnDismissals', 'signatures', 'snapshots', 'snapshotCsv', 'manualBols'] });
     }
   } catch (err) {
     return _json({ error: String(err && err.message || err) });
@@ -79,6 +80,8 @@ function doPost(e) {
     if (body.action === 'createBol') return _json(createBol_(body));
     if (body.action === 'voidBol') return _json(voidBol_(body));
     if (body.action === 'correctBol') return _json(correctBol_(body));
+    if (body.action === 'logManualBol') return _json(logManualBol_(body));
+    if (body.action === 'voidManualBol') return _json(voidManualBol_(body));
     if (body.action === 'createSnapshot') return _json(createSnapshot_(body));
     if (body.action === 'createReturn') return _json(createReturn_(body));
     if (body.action === 'dismissReturn') return _json(dismissReturn_(body));
@@ -209,6 +212,95 @@ function correctBol_(b) {
   } finally {
     lock.releaseLock();
   }
+}
+
+// ── Manual BOL ledger (standalone generator) ─────────────────────────────────
+// A central, append-only record of every Bill of Lading made in the standalone
+// BME-BOL-Generator.html that gets handed out company-wide. These are FREE-FORM,
+// NOT tied to scanned inventory and never reconciled — a SEPARATE document class
+// from BOL_Register, with their own sequential series BOL-M-YYYY-NNNN so the two
+// never collide. This endpoint can ONLY append to / void rows in Manual_BOL_Log;
+// it cannot touch inventory, the real BOL register, or anything else — safe to
+// expose in the HTML that goes to everyone. Dashboard shows the log read-only.
+var MANUAL_BOL_HEADERS = ['BOL_No', 'Logged_At', 'Date', 'PO', 'Ship_From', 'Ship_To', 'Truck', 'Trailer',
+  'Consignor', 'Driver', 'Total_Packages', 'Total_Quantity', 'Total_NEQ_kg', 'Include_NEQ', 'Classes', 'Lines_JSON', 'Status'];
+
+function logManualBol_(b) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);   // serialise so two saves never collide on a number
+  try {
+    var ss = _ss();
+    var sh = ss.getSheetByName('Manual_BOL_Log');
+    if (!sh) { sh = ss.insertSheet('Manual_BOL_Log'); sh.appendRow(MANUAL_BOL_HEADERS); }
+    var tz = ss.getSpreadsheetTimeZone();
+    var year = Utilities.formatDate(new Date(), tz, 'yyyy');
+    var data = sh.getDataRange().getValues();
+    var max = 0, re = new RegExp('^BOL-M-' + year + '-(\\d+)$');
+    for (var i = 1; i < data.length; i++) {
+      var m = String(data[i][0] || '').match(re);
+      if (m) { var n = parseInt(m[1], 10); if (n > max) max = n; }
+    }
+    var bolNo = 'BOL-M-' + year + '-' + ('0000' + (max + 1)).slice(-4);
+    var loggedAt = Utilities.formatDate(new Date(), tz, 'M/d/yyyy H:mm:ss');
+    sh.appendRow([bolNo, loggedAt, b.date || '', b.po || '', b.ship_from || '', b.ship_to || '',
+      b.truck || '', b.trailer || '', b.consignor || '', b.driver || '',
+      b.total_packages || 0, b.total_quantity || 0, b.total_neq_kg || 0, b.include_neq ? 'TRUE' : 'FALSE',
+      b.classes || '', b.lines_json || '', 'Logged']);
+    return { bol_no: bolNo, logged_at: loggedAt };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Void a manual-ledger BOL (a bad / test entry). Row kept for audit, Status → Void;
+// the dashboard hides voided rows. Does not affect the inventory-backed register.
+function voidManualBol_(b) {
+  var no = String(b.bol_no || '').trim();
+  if (!no) return { error: 'bol_no required' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var sh = _ss().getSheetByName('Manual_BOL_Log');
+    if (!sh) return { error: 'no manual BOL log' };
+    var data = sh.getDataRange().getValues();
+    var statusCol = MANUAL_BOL_HEADERS.indexOf('Status');
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][0] || '').trim() === no) {
+        if (String(data[i][statusCol] || '').toLowerCase() === 'void') return { bol_no: no, status: 'Void', already: true };
+        sh.getRange(i + 1, statusCol + 1).setValue('Void');
+        return { bol_no: no, status: 'Void' };
+      }
+    }
+    return { error: 'manual BOL ' + no + ' not found' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function manualBols_() {
+  if (!_ss().getSheetByName('Manual_BOL_Log')) return { items: [] };
+  var rows = readTab_('Manual_BOL_Log');
+  return { items: rows.map(function (r) {
+    return {
+      bol_no: str_(r['BOL_No']),
+      logged_at: str_(r['Logged_At']),
+      date: str_(r['Date']),
+      po: str_(r['PO']),
+      ship_from: str_(r['Ship_From']),
+      ship_to: str_(r['Ship_To']),
+      truck: str_(r['Truck']),
+      trailer: str_(r['Trailer']),
+      consignor: str_(r['Consignor']),
+      driver: str_(r['Driver']),
+      total_packages: num_(r['Total_Packages']),
+      total_quantity: num_(r['Total_Quantity']),
+      total_neq_kg: num_(r['Total_NEQ_kg']),
+      include_neq: str_(r['Include_NEQ']).toUpperCase() === 'TRUE',
+      classes: str_(r['Classes']),
+      lines_json: str_(r['Lines_JSON']),
+      status: str_(r['Status']) || 'Logged'
+    };
+  }) };
 }
 
 // ── Month-end inventory snapshots (immutable audit record) ───────────────────

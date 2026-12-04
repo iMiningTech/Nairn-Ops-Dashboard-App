@@ -139,14 +139,15 @@
   <div class="bar">
     <div>
       <h1><span>BME</span> Bill of Lading — generator</h1>
-      <div class="sub">Fill the form, pick products for the right classification, then <b>Print / Save as PDF</b>. Nothing leaves this file — it works offline.</div>
+      <div class="sub">Fill the form, pick products for the right classification, then <b>Save &amp; Print</b> — this records a copy to BME's central BOL ledger and stamps the official number on it. No internet? Use <b>Print only</b>; it still prints, just isn't recorded.</div>
     </div>
-    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
       <button class="btn" id="newBtn" title="Clear everything and start a fresh BOL">New</button>
-      <button class="btn" id="regenBtn" title="Generate a new BOL number">New BOL #</button>
-      <button class="btn primary" id="printBtn">Print / Save as PDF</button>
+      <button class="btn ghost" id="printOnlyBtn" title="Print without recording it to the ledger (e.g. offline or a draft)">Print only</button>
+      <button class="btn primary" id="saveBtn" title="Record this BOL to BME's central ledger and print it">Save &amp; Print</button>
     </div>
   </div>
+  <div id="saveStatus" style="margin:-4px 0 10px; font-size:12px; color:#64748b;">Not yet saved — click <b>Save &amp; Print</b> to record this BOL and get its official number.</div>
 
   <div class="card">
     <h2>Shipment details</h2>
@@ -201,19 +202,48 @@ const $ = (id) => document.getElementById(id);
 const nf = (n) => (isFinite(n) ? Math.round(n) : 0).toLocaleString("en-GB");
 const esc = (s) => String(s==null?"":s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
+/* BME central BOL ledger (Apps Script Web App). Save & Print appends a copy here
+   and gets back the official sequential number BOL-M-YYYY-NNNN. This endpoint can
+   ONLY append to the manual-BOL ledger — it can't read or change inventory. */
+const LEDGER_URL = "https://script.google.com/macros/s/AKfycbwOVPQG3trQgfxk5qnRZtCi-12CFs_hMTGFi5YhgUdIvrdySTPcF4lVT6dBpwSvXXloPQ/exec";
+
 let state = {
-  number: "",
+  number: "",       // the official BOL-M-… number, assigned by the ledger on Save
+  logged: false,    // true once this exact version has been recorded
   lines: [ blankLine() ],
 };
 function blankLine(){ return { preset:"", un:"", name:"", cls:"", pg:"II", desc:"", packages:"", quantity:"", nem:0, neq:"", neqManual:false }; }
 function autoNeq(ln){ return ((+ln.quantity||0)*(+ln.nem||0))/1000; }           // kg, from qty × NEM g/unit
 function effNeq(ln){ return ln.neqManual ? (+ln.neq||0) : autoNeq(ln); }        // effective NEQ used on the doc
 
-/* BOL number: year + random (so every copy makes unique numbers, no server). */
-function genNumber(){
+/* Offline fallback number: year + random, clearly NOT a sequential ledger number.
+   Used only when Print only is chosen or the ledger can't be reached. */
+function provisionalNumber(){
   const y = (new Date()).getFullYear();
   const r = Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,4).padStart(4,"0");
-  return `BOL-${y}-${r}`;
+  return `BOL-M-${y}-${r}`;
+}
+function setStatus(html, color){ const el = $("saveStatus"); if(!el) return; el.innerHTML = html; el.style.color = color || "#64748b"; }
+
+/* Shared document computation — used by both the live preview and Save & Print. */
+function computeDoc(){
+  const f = {
+    date: fmtDateHuman($("f_date").value),
+    po: $("f_po").value.trim(),
+    from: $("f_from").value.trim(),
+    to: $("f_to").value,
+    truck: $("f_truck").value.trim(),
+    trailer: $("f_trailer").value.trim(),
+    consignor: $("f_consignor").value.trim(),
+    driver: $("f_driver").value.trim(),
+    neq: $("f_neq").checked,
+  };
+  const lines = state.lines.filter(l => l.un || l.name || l.desc || l.quantity || l.packages);
+  const totPkg = lines.reduce((s,l)=>s+(+l.packages||0),0);
+  const totQty = lines.reduce((s,l)=>s+(+l.quantity||0),0);
+  const totNeq = lines.reduce((s,l)=>s+effNeq(l),0);
+  const classes = [...new Set(lines.map(l=>l.cls).filter(Boolean))];
+  return { f, lines, totPkg, totQty, totNeq, classes };
 }
 
 function fmtDateHuman(iso){
@@ -254,23 +284,9 @@ function renderLines(){
 
 /* ── Render the Bill of Lading document (verbatim layout) ──────── */
 function renderDoc(){
-  const f = {
-    date: fmtDateHuman($("f_date").value),
-    po: $("f_po").value.trim(),
-    from: $("f_from").value.trim(),
-    to: $("f_to").value,
-    truck: $("f_truck").value.trim(),
-    trailer: $("f_trailer").value.trim(),
-    consignor: $("f_consignor").value.trim(),
-    driver: $("f_driver").value.trim(),
-    neq: $("f_neq").checked,
-  };
-  const lines = state.lines.filter(l => l.un || l.name || l.desc || l.quantity || l.packages);
-  const totPkg = lines.reduce((s,l)=>s+(+l.packages||0),0);
-  const totQty = lines.reduce((s,l)=>s+(+l.quantity||0),0);
-  const totNeq = lines.reduce((s,l)=>s+effNeq(l),0);
-  const classes = [...new Set(lines.map(l=>l.cls).filter(Boolean))];
+  const { f, lines, totPkg, totQty, totNeq, classes } = computeDoc();
   const placardSet = [...new Set(["1.1B","1.4B","1.4S"].concat(classes))];
+  const numDisplay = state.number ? esc(state.number) : '<span style="color:#94a3b8;font-style:italic;">(assigned on Save)</span>';
 
   const rows = lines.map(l=>`<tr>
       <td class="un">${esc(l.un)}</td><td>${esc(l.name)}</td>
@@ -296,7 +312,7 @@ function renderDoc(){
       </div>
       <div class="doc">
         <div class="f"><span class="k">Date</span><span class="v">${esc(f.date)}</span></div>
-        <div class="f"><span class="k">BOL No.</span><span class="v">${esc(state.number)}</span></div>
+        <div class="f"><span class="k">BOL No.</span><span class="v">${numDisplay}</span></div>
         ${f.po?`<div class="f"><span class="k">PO No.</span><span class="v">${esc(f.po)}</span></div>`:""}
       </div>
     </div>
@@ -350,9 +366,18 @@ function renderDoc(){
 
 function render(){ renderLines(); renderDoc(); }
 
+/* Any edit means the printed/recorded version is now stale — require a fresh Save. */
+function markDirty(){
+  if (state.logged){
+    state.logged = false;
+    setStatus("Edited since it was recorded — click <b>Save &amp; Print</b> to record this version.", "#64748b");
+  }
+}
+
 /* ── Events ────────────────────────────────────────────────────── */
 document.addEventListener("input", (e)=>{
   const t = e.target;
+  markDirty();
   if (t.dataset && t.dataset.k !== undefined && t.dataset.i !== undefined){
     const i = +t.dataset.i, k = t.dataset.k;
     if (k === "preset"){
@@ -378,22 +403,75 @@ document.addEventListener("input", (e)=>{
 });
 document.addEventListener("click", (e)=>{
   const rm = e.target.closest("[data-rm]");
-  if (rm){ state.lines.splice(+rm.dataset.rm,1); if(!state.lines.length) state.lines=[blankLine()]; render(); }
+  if (rm){ markDirty(); state.lines.splice(+rm.dataset.rm,1); if(!state.lines.length) state.lines=[blankLine()]; render(); }
 });
 $("addBtn").onclick = ()=>{ if(state.lines.length<MAX_LINES){ state.lines.push(blankLine()); render(); } };
-$("printBtn").onclick = ()=> window.print();
-$("regenBtn").onclick = ()=>{ state.number = genNumber(); renderDoc(); };
+
+/* Save & Print — record a copy to BME's central ledger, stamp the official number,
+   then print. If the ledger can't be reached (offline), offer to print anyway with
+   a temporary local number (not recorded). */
+async function saveAndPrint(){
+  if (state.logged && state.number){ window.print(); return; }   // unchanged since it was recorded → just reprint
+  const d = computeDoc();
+  if (!d.lines.length){ alert("Add at least one product line before saving."); return; }
+  const btn = $("saveBtn"); btn.disabled = true;
+  setStatus("Saving to BME's central ledger…", "#64748b");
+  const payload = {
+    action: "logManualBol",
+    date: $("f_date").value,
+    po: $("f_po").value.trim(),
+    ship_from: $("f_from").value.trim(),
+    ship_to: $("f_to").value,
+    truck: $("f_truck").value.trim(),
+    trailer: $("f_trailer").value.trim(),
+    consignor: $("f_consignor").value.trim(),
+    driver: $("f_driver").value.trim(),
+    total_packages: d.totPkg, total_quantity: d.totQty, total_neq_kg: +d.totNeq.toFixed(3),
+    include_neq: d.f.neq, classes: d.classes.join(", "),
+    lines_json: JSON.stringify(d.lines),
+  };
+  try {
+    // text/plain body (default for a string) avoids a CORS preflight to Apps Script.
+    const res = await fetch(LEDGER_URL, { method: "POST", body: JSON.stringify(payload) });
+    const j = await res.json();
+    if (j.error) throw new Error(j.error);
+    state.number = j.bol_no; state.logged = true;
+    renderDoc();
+    setStatus("✓ Recorded as <b>" + esc(j.bol_no) + "</b>. Printing…", "#15803d");
+    setTimeout(()=>window.print(), 300);
+  } catch (err) {
+    const go = confirm("Couldn't reach BME's central ledger (you may be offline).\n\nPrint WITHOUT recording it? A temporary local number will be used and it won't appear in the ledger.\n\nTip: when you're back online, open this and click Save & Print to record it.");
+    if (go){
+      if (!state.number) state.number = provisionalNumber();
+      state.logged = false; renderDoc();
+      setStatus("Printed without recording (local number " + esc(state.number) + "). Not in the ledger.", "#b45309");
+      setTimeout(()=>window.print(), 300);
+    } else {
+      setStatus("Not saved — " + esc(String(err && err.message || err)), "#b45309");
+    }
+  } finally { btn.disabled = false; }
+}
+$("saveBtn").onclick = saveAndPrint;
+
+$("printOnlyBtn").onclick = ()=>{
+  const d = computeDoc();
+  if (!d.lines.length){ alert("Add at least one product line first."); return; }
+  if (!state.number){ state.number = provisionalNumber(); renderDoc(); }
+  if (!state.logged) setStatus("Printed without recording (local number " + esc(state.number) + "). Use <b>Save &amp; Print</b> to add it to the ledger.", "#b45309");
+  window.print();
+};
+
 $("newBtn").onclick = ()=>{
   if(!confirm("Clear this BOL and start fresh?")) return;
   ["f_po","f_to","f_truck","f_trailer","f_consignor","f_driver"].forEach(id=>$(id).value="");
   $("f_from").value = "Nairn Det Plant"; $("f_neq").checked = true;
   $("f_date").value = new Date().toISOString().slice(0,10);
-  state.lines = [blankLine()]; state.number = genNumber(); render();
+  state.lines = [blankLine()]; state.number = ""; state.logged = false; render();
+  setStatus("Not yet saved — click <b>Save &amp; Print</b> to record this BOL and get its official number.", "#64748b");
 };
 
 /* init */
 $("f_date").value = new Date().toISOString().slice(0,10);
-state.number = genNumber();
 render();
 </script>
 </body>

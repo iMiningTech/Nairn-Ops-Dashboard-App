@@ -184,6 +184,19 @@ export type IssuedBol = {
   signature_url: string;   // captured receiver signature (embedded on reprint)
 };
 
+// A free-form Bill of Lading made in the standalone BME-BOL-Generator.html (handed
+// out company-wide) and recorded to the Manual_BOL_Log ledger. A SEPARATE document
+// class from IssuedBol: NOT tied to scanned inventory and never reconciled. Its
+// own sequential series BOL-M-YYYY-NNNN. The dashboard shows these read-only
+// (reprint / void); they never feed reconciliation or lock any boxes.
+export type ManualBol = {
+  bol_no: string; logged_at: string; date: string; po: string;
+  ship_from: string; ship_to: string; truck: string; trailer: string;
+  consignor: string; driver: string;
+  total_packages: number; total_quantity: number; total_neq_kg: number;
+  include_neq: boolean; classes: string; lines_json: string; status: string;
+};
+
 // An issued Goods Return note, from the Return_Register tab (immutable once
 // written). The inbound twin of IssuedBol — the plant is the consignee here.
 export type IssuedReturn = {
@@ -529,6 +542,17 @@ function mapIssuedBol(r: Record<string, string>): IssuedBol {
   };
 }
 
+function mapManualBol(r: Record<string, string>): ManualBol {
+  return {
+    bol_no: r["BOL_No"] ?? "", logged_at: r["Logged_At"] ?? "", date: r["Date"] ?? "", po: r["PO"] ?? "",
+    ship_from: r["Ship_From"] ?? "", ship_to: r["Ship_To"] ?? "", truck: r["Truck"] ?? "", trailer: r["Trailer"] ?? "",
+    consignor: r["Consignor"] ?? "", driver: r["Driver"] ?? "",
+    total_packages: toNum(r["Total_Packages"]), total_quantity: toNum(r["Total_Quantity"]), total_neq_kg: toNum(r["Total_NEQ_kg"]),
+    include_neq: /true/i.test(r["Include_NEQ"] ?? ""), classes: r["Classes"] ?? "",
+    lines_json: r["Lines_JSON"] ?? "", status: r["Status"] || "Logged",
+  };
+}
+
 function mapIssuedReturn(r: Record<string, string>): IssuedReturn {
   return {
     rtn_no: r["RTN_No"] ?? "", created_at: r["Created_At"] ?? "", created_by: r["Created_By"] ?? "",
@@ -834,6 +858,25 @@ export const api = {
       if (MODE === "gviz") return { items: (await gvizTab("BOL_Register")).map(mapIssuedBol).filter((b) => b.bol_no) };
       return await getJson<{ items: IssuedBol[] }>("bols");
     } catch { return { items: [] }; }
+  },
+
+  // ── Manual BOL ledger — free-form BOLs from the standalone generator ─────────
+  // Read-only in the dashboard. The tab may not exist until the first one is
+  // logged from the standalone, so tolerate its absence (empty list).
+  async manualBols(): Promise<{ items: ManualBol[] }> {
+    try {
+      if (MODE === "gviz") return { items: (await gvizTab("Manual_BOL_Log")).map(mapManualBol).filter((b) => b.bol_no) };
+      return await getJson<{ items: ManualBol[] }>("manualBols");
+    } catch { return { items: [] }; }
+  },
+  // Void a bad / test ledger entry (row kept, Status → Void). Needs the Apps Script
+  // (voidManualBol action) deployed. Does not touch inventory or the real register.
+  async voidManualBol(bolNo: string, by?: string): Promise<{ bol_no: string; status: string }> {
+    if (!BOL_API) throw new Error("Manual BOL ledger not configured (set NEXT_PUBLIC_BOL_API).");
+    const res = await fetch(BOL_API, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "voidManualBol", bol_no: bolNo, voided_by: by ?? "" }) });
+    const j = await res.json();
+    if (j.error) throw new Error(j.error);
+    return j;
   },
 
   // ── Goods Return register (write-back) — same /exec endpoint as the BOL ─────

@@ -35,6 +35,7 @@ import { awaitingDestruction, destroyedInRange, wasteInRange, consolidateDestroy
 import { buildMonthlyReport } from "@/lib/report";
 import { BolView } from "@/components/bol-view";
 import { ReturnsView } from "@/components/returns-view";
+import { ManualBolsView } from "@/components/manual-bols-view";
 import { ReceivedView } from "@/components/received-view";
 import { SnapshotsView } from "@/components/snapshots-view";
 import { TYPE_COLOURS } from "@/lib/colors";
@@ -302,7 +303,7 @@ export default function Dashboard() {
               {view === "history" && <ItemHistoryView items={items} txns={txns} range={range} rangeLabel={rangeLabel} />}
               {view === "destruction" && <DestructionView items={items} txns={txns} contents={batchContents} range={range} rangeLabel={rangeLabel} />}
               {view === "sales" && <SalesHistoryView items={items} txns={txns} range={range} rangeLabel={rangeLabel} onSaved={reloadLive} onNavigate={setView} />}
-              {view === "bol" && <><BolView items={items} txns={txns} /><ReturnsView items={items} txns={txns} /></>}
+              {view === "bol" && <><BolView items={items} txns={txns} /><ReturnsView items={items} txns={txns} /><ManualBolsView /></>}
               {view === "stock" && <StockView items={items} tv={tv} />}
               {view === "recon" && <ReconView items={items} txns={txns} contents={batchContents} range={range} rangeLabel={rangeLabel} />}
               {view === "maint" && <MaintenanceView items={items} />}
