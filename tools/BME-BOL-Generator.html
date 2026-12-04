@@ -100,6 +100,8 @@
   .bol-doc .pk { display:inline-flex; align-items:center; gap:6px; margin-right:18px; font-weight:700; font-size:12px; }
   .bol-doc .chk { width:15px; height:15px; border:1.5px solid var(--line); display:inline-grid; place-items:center; font-size:11px; line-height:1; }
   .bol-doc .chk.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  @media screen { .bol-doc .pk { cursor:pointer; user-select:none; } .bol-doc .pk:hover .chk { border-color:var(--accent); } }
+  .bol-doc .pk-hint { margin-top:7px; font-size:8.5px; line-height:1.35; color:var(--muted); font-style:italic; }
   .bol-doc .totals { display:flex; justify-content:space-between; gap:8px; }
   .bol-doc .totals .t { flex:1; text-align:center; }
   .bol-doc .totals .t .tk { font-size:8px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
@@ -219,8 +221,27 @@ let state = {
   number: "",         // the official BOL-M-… number, assigned by the ledger on Save
   logged: false,      // true once this exact version has been recorded
   consignorSig: "",   // drawn consignor signature, as a PNG data URL (optional)
+  placardSel: {},     // class -> true: which placard boxes are ticked (what's on the truck)
+  placardsTouched: false, // true once the shipper has manually set the placards
   lines: [ blankLine() ],
 };
+
+/* ── Placards: a vehicle carrying mixed Class 1 divisions shows ONE placard —
+   the most hazardous division present. TDG hazard order (most→least dangerous):
+   1.1 > 1.2 > 1.3 > 1.5 > 1.4 > 1.6  (note 1.5 outranks 1.4 — NOT plain numeric).
+   So we pre-tick the top division present; the shipper can override (e.g. to pick
+   the compatibility-group letter on a mixed-group load). The line-item table above
+   still declares every product's own full classification — that never collapses. */
+var DIV_RANK = { "1.1":1, "1.2":2, "1.3":3, "1.5":4, "1.4":5, "1.6":6 };
+function classDiv(c){ var m = String(c||"").match(/^1\.\d/); return m ? m[0] : ""; }
+function divRank(c){ var r = DIV_RANK[classDiv(c)]; return r === undefined ? 99 : r; }
+function defaultPlacards(classes){
+  var sel = {};
+  if (!classes.length) return sel;
+  var best = Math.min.apply(null, classes.map(divRank));
+  classes.forEach(function(c){ if (divRank(c) === best) sel[c] = true; });
+  return sel;   // every class sharing the most-hazardous division
+}
 function blankLine(){ return { preset:"", un:"", name:"", cls:"", pg:"II", desc:"", packages:"", quantity:"", nem:0, neq:"", neqManual:false }; }
 function autoNeq(ln){ return ((+ln.quantity||0)*(+ln.nem||0))/1000; }           // kg, from qty × NEM g/unit
 function effNeq(ln){ return ln.neqManual ? (+ln.neq||0) : autoNeq(ln); }        // effective NEQ used on the doc
@@ -252,7 +273,9 @@ function computeDoc(){
   const totQty = lines.reduce((s,l)=>s+(+l.quantity||0),0);
   const totNeq = lines.reduce((s,l)=>s+effNeq(l),0);
   const classes = [...new Set(lines.map(l=>l.cls).filter(Boolean))];
-  return { f, lines, totPkg, totQty, totNeq, classes };
+  // Effective placard selection: the shipper's choice once touched, else the smart default.
+  const placardSel = state.placardsTouched ? state.placardSel : defaultPlacards(classes);
+  return { f, lines, totPkg, totQty, totNeq, classes, placardSel };
 }
 
 function fmtDateHuman(iso){
@@ -293,7 +316,7 @@ function renderLines(){
 
 /* ── Render the Bill of Lading document (verbatim layout) ──────── */
 function renderDoc(){
-  const { f, lines, totPkg, totQty, totNeq, classes } = computeDoc();
+  const { f, lines, totPkg, totQty, totNeq, classes, placardSel } = computeDoc();
   const placardSet = [...new Set(["1.1B","1.4B","1.4S"].concat(classes))];
   const numDisplay = state.number ? esc(state.number) : '<span style="color:#94a3b8;font-style:italic;">(assigned on Save)</span>';
 
@@ -305,9 +328,13 @@ function renderDoc(){
     </tr>`).join("") + `<tr class="empty"><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>`;
 
   const placards = placardSet.map(c=>{
-    const on = classes.includes(c);
-    return `<span class="pk"><span class="chk${on?" on":""}">${on?"✓":""}</span>${esc(c)}</span>`;
+    const on = !!placardSel[c];
+    return `<span class="pk" data-placard="${esc(c)}" title="Tap to tick/untick the placard actually applied to the vehicle"><span class="chk${on?" on":""}">${on?"✓":""}</span>${esc(c)}</span>`;
   }).join("");
+  // On-screen only (hidden on the printed BOL): explains the default + override.
+  const placardHint = classes.length
+    ? `<div class="pk-hint no-print">Pre-ticked: the most hazardous division on this load (${esc([...new Set(classes.map(classDiv).filter(Boolean))].sort((a,b)=>(DIV_RANK[a]||99)-(DIV_RANK[b]||99))[0]||"")}). Tap a box to match the placards actually on the truck.</div>`
+    : "";
 
   $("doc").innerHTML = `
     <div class="titlebar">Dangerous Goods / Explosives — Shipping Document</div>
@@ -344,7 +371,7 @@ function renderDoc(){
       <tbody>${rows}</tbody>
     </table>
     <div class="footrow">
-      <div class="box2"><div class="placards"><div class="ttl">Placards applied (check if applicable)</div>${placards}</div></div>
+      <div class="box2"><div class="placards"><div class="ttl">Placards applied (check if applicable)</div>${placards}${placardHint}</div></div>
       <div class="box2"><div class="totals">
         <div class="t"><div class="tk">Total packages</div><div class="tv">${nf(totPkg)}</div></div>
         <div class="t"><div class="tk">Total quantity</div><div class="tv">${nf(totQty)}</div></div>
@@ -414,7 +441,15 @@ document.addEventListener("input", (e)=>{
 });
 document.addEventListener("click", (e)=>{
   const rm = e.target.closest("[data-rm]");
-  if (rm){ markDirty(); state.lines.splice(+rm.dataset.rm,1); if(!state.lines.length) state.lines=[blankLine()]; render(); }
+  if (rm){ markDirty(); state.lines.splice(+rm.dataset.rm,1); if(!state.lines.length) state.lines=[blankLine()]; render(); return; }
+  const pk = e.target.closest("[data-placard]");
+  if (pk){
+    const c = pk.dataset.placard;
+    // First touch: seed from the current effective selection, then toggle from there.
+    if (!state.placardsTouched){ state.placardSel = Object.assign({}, computeDoc().placardSel); state.placardsTouched = true; }
+    state.placardSel[c] = !state.placardSel[c];
+    markDirty(); renderDoc();
+  }
 });
 $("addBtn").onclick = ()=>{ if(state.lines.length<MAX_LINES){ state.lines.push(blankLine()); render(); } };
 
@@ -439,6 +474,7 @@ async function saveAndPrint(){
     driver: $("f_driver").value.trim(),
     total_packages: d.totPkg, total_quantity: d.totQty, total_neq_kg: +d.totNeq.toFixed(3),
     include_neq: d.f.neq, classes: d.classes.join(", "),
+    placards: Object.keys(d.placardSel).filter(c=>d.placardSel[c]).join(", "),
     lines_json: JSON.stringify(d.lines),
     consignor_sig: state.consignorSig || "",
   };
@@ -479,6 +515,7 @@ $("newBtn").onclick = ()=>{
   $("f_from").value = "Nairn Det Plant"; $("f_neq").checked = true;
   $("f_date").value = new Date().toISOString().slice(0,10);
   state.lines = [blankLine()]; state.number = ""; state.logged = false; state.consignorSig = "";
+  state.placardSel = {}; state.placardsTouched = false;
   if (window.__clearSig) window.__clearSig();
   render();
   setStatus("Not yet saved — click <b>Save &amp; Print</b> to record this BOL and get its official number.", "#64748b");

@@ -196,6 +196,7 @@ export type ManualBol = {
   total_packages: number; total_quantity: number; total_neq_kg: number;
   include_neq: boolean; classes: string; lines_json: string; status: string;
   consignor_sig: string;   // optional drawn consignor signature, PNG data URL
+  placards: string;        // which placard boxes were ticked (what was on the truck); "" for pre-column records
 };
 
 // One row of the kitchen-kiosk sign-in register (Visitor_Log). Covers both
@@ -559,6 +560,7 @@ function mapManualBol(r: Record<string, string>): ManualBol {
     total_packages: toNum(r["Total_Packages"]), total_quantity: toNum(r["Total_Quantity"]), total_neq_kg: toNum(r["Total_NEQ_kg"]),
     include_neq: /true/i.test(r["Include_NEQ"] ?? ""), classes: r["Classes"] ?? "",
     lines_json: r["Lines_JSON"] ?? "", status: r["Status"] || "Logged", consignor_sig: r["Consignor_Sig"] ?? "",
+    placards: r["Placards"] ?? "",
   };
 }
 

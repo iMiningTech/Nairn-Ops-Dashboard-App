@@ -227,8 +227,10 @@ function correctBol_(b) {
 // never collide. This endpoint can ONLY append to / void rows in Manual_BOL_Log;
 // it cannot touch inventory, the real BOL register, or anything else — safe to
 // expose in the HTML that goes to everyone. Dashboard shows the log read-only.
+// NOTE: 'Placards' was added after launch — keep it LAST so columns stay positionally
+// aligned with rows written before it existed (logManualBol_ backfills the header).
 var MANUAL_BOL_HEADERS = ['BOL_No', 'Logged_At', 'Date', 'PO', 'Ship_From', 'Ship_To', 'Truck', 'Trailer',
-  'Consignor', 'Driver', 'Total_Packages', 'Total_Quantity', 'Total_NEQ_kg', 'Include_NEQ', 'Classes', 'Lines_JSON', 'Status', 'Consignor_Sig'];
+  'Consignor', 'Driver', 'Total_Packages', 'Total_Quantity', 'Total_NEQ_kg', 'Include_NEQ', 'Classes', 'Lines_JSON', 'Status', 'Consignor_Sig', 'Placards'];
 
 function logManualBol_(b) {
   var lock = LockService.getScriptLock();
@@ -237,6 +239,12 @@ function logManualBol_(b) {
     var ss = _ss();
     var sh = ss.getSheetByName('Manual_BOL_Log');
     if (!sh) { sh = ss.insertSheet('Manual_BOL_Log'); sh.appendRow(MANUAL_BOL_HEADERS); }
+    else {
+      // Backfill the Placards header on a sheet created before that column existed,
+      // so readTab_ can read it back and new rows land in the right column.
+      var hdr = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+      if (hdr.indexOf('Placards') === -1) sh.getRange(1, sh.getLastColumn() + 1).setValue('Placards');
+    }
     var tz = ss.getSpreadsheetTimeZone();
     var year = Utilities.formatDate(new Date(), tz, 'yyyy');
     var data = sh.getDataRange().getValues();
@@ -250,7 +258,7 @@ function logManualBol_(b) {
     sh.appendRow([bolNo, loggedAt, b.date || '', b.po || '', b.ship_from || '', b.ship_to || '',
       b.truck || '', b.trailer || '', b.consignor || '', b.driver || '',
       b.total_packages || 0, b.total_quantity || 0, b.total_neq_kg || 0, b.include_neq ? 'TRUE' : 'FALSE',
-      b.classes || '', b.lines_json || '', 'Logged', b.consignor_sig || '']);
+      b.classes || '', b.lines_json || '', 'Logged', b.consignor_sig || '', b.placards || '']);
     return { bol_no: bolNo, logged_at: loggedAt };
   } finally {
     lock.releaseLock();
@@ -302,6 +310,7 @@ function manualBols_() {
       total_neq_kg: num_(r['Total_NEQ_kg']),
       include_neq: str_(r['Include_NEQ']).toUpperCase() === 'TRUE',
       classes: str_(r['Classes']),
+      placards: str_(r['Placards']),
       lines_json: str_(r['Lines_JSON']),
       status: str_(r['Status']) || 'Logged',
       consignor_sig: str_(r['Consignor_Sig'])

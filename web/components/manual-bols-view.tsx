@@ -158,7 +158,14 @@ export function ManualBolsView() {
 function ManualBolDocument({ row }: { row: ManualBol }) {
   const lines = parseLines(row.lines_json);
   const classes = row.classes.split(",").map((s) => s.trim()).filter(Boolean);
-  const placard = (c: string) => classes.includes(c);
+  // Replay the placards exactly as ticked when the BOL was issued. Records written
+  // before the Placards column fall back to the old behaviour (every class present),
+  // which is what those BOLs actually printed — so a reprint always matches the paper.
+  const ticked = row.placards.trim()
+    ? row.placards.split(",").map((s) => s.trim()).filter(Boolean)
+    : classes;
+  const placardSet = Array.from(new Set(["1.1B", "1.4B", "1.4S", ...classes]));
+  const placard = (c: string) => ticked.includes(c);
   const dateH = fmtDocDate(row.date);
   const num = (v: string | number | undefined) => {
     const n = Number(v);
@@ -223,7 +230,7 @@ function ManualBolDocument({ row }: { row: ManualBol }) {
         <div className="box2">
           <div className="placards">
             <div className="ttl">Placards applied (check if applicable)</div>
-            {["1.1B", "1.4B", "1.4S"].map((c) => (
+            {placardSet.map((c) => (
               <span key={c} className="pk"><span className={`chk${placard(c) ? " on" : ""}`}>{placard(c) ? "✓" : ""}</span>{c}</span>
             ))}
           </div>
