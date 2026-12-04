@@ -203,7 +203,7 @@ function ManualBolDocument({ row }: { row: ManualBol }) {
         <thead>
           <tr>
             <th>UN No.</th><th>Shipping name</th><th className="num">Class</th><th className="num">PG</th>
-            <th>Product description</th><th className="num"># Packages</th><th className="num">Quantity</th>
+            <th>Product description</th><th className="num"># Packages</th><th className="num">Quantity<br /><span style={{ fontWeight: 400, fontSize: "7.5px", textTransform: "none", letterSpacing: 0 }}>(total units)</span></th>
           </tr>
         </thead>
         <tbody>
@@ -257,7 +257,10 @@ function ManualBolDocument({ row }: { row: ManualBol }) {
         <div className="s">
           <div className="role">Consignor</div>
           <div className="sigline"><div className="l"><div className="cap">Print name</div><div className="u">{row.consignor}</div></div></div>
-          <div className="sigline"><div className="l"><div className="cap">Signature</div><div className="u"></div></div><div className="l" style={{ maxWidth: "32mm" }}><div className="cap">Date</div><div className="u">{dateH}</div></div></div>
+          <div className="sigline"><div className="l"><div className="cap">Signature</div><div className="u">{row.consignor_sig ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={row.consignor_sig} alt="Consignor signature" style={{ height: "13mm", maxWidth: "48mm", objectFit: "contain", display: "block" }} />
+          ) : null}</div></div><div className="l" style={{ maxWidth: "32mm" }}><div className="cap">Date</div><div className="u">{dateH}</div></div></div>
         </div>
         <div className="s">
           <div className="role">Driver / carrier / consignee</div>

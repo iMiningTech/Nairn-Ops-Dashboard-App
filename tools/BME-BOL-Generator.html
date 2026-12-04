@@ -162,6 +162,14 @@
       <label class="f"><span class="lab">Driver / carrier / consignee name</span><input id="f_driver" /></label>
     </div>
     <div style="margin-top:12px;"><label class="toggle"><input id="f_neq" type="checkbox" checked /> Show Total NEQ (net explosive quantity) on the document</label></div>
+    <div style="margin-top:14px;">
+      <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px; flex-wrap:wrap;">
+        <span class="lab" style="margin:0;">Consignor signature (optional)</span>
+        <button class="btn ghost" id="sigClear" type="button" style="padding:3px 10px; font-size:12px;">Clear</button>
+      </div>
+      <canvas id="sigPad" width="640" height="180" style="width:100%; max-width:360px; height:110px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; touch-action:none; cursor:crosshair; display:block;"></canvas>
+      <div class="hint" style="margin-top:6px;">Sign here (mouse or finger) and it prints on the <b>Consignor</b> line — so whoever prints or saves this later doesn't need you present. The driver/consignee still signs on paper at handover.</div>
+    </div>
   </div>
 
   <div class="card">
@@ -208,8 +216,9 @@ const esc = (s) => String(s==null?"":s).replace(/[&<>"]/g, c => ({"&":"&amp;","<
 const LEDGER_URL = "https://script.google.com/macros/s/AKfycbwOVPQG3trQgfxk5qnRZtCi-12CFs_hMTGFi5YhgUdIvrdySTPcF4lVT6dBpwSvXXloPQ/exec";
 
 let state = {
-  number: "",       // the official BOL-M-… number, assigned by the ledger on Save
-  logged: false,    // true once this exact version has been recorded
+  number: "",         // the official BOL-M-… number, assigned by the ledger on Save
+  logged: false,      // true once this exact version has been recorded
+  consignorSig: "",   // drawn consignor signature, as a PNG data URL (optional)
   lines: [ blankLine() ],
 };
 function blankLine(){ return { preset:"", un:"", name:"", cls:"", pg:"II", desc:"", packages:"", quantity:"", nem:0, neq:"", neqManual:false }; }
@@ -273,7 +282,7 @@ function renderLines(){
         <label class="f c6"><span class="lab" style="font-size:10px">Proper shipping name</span><input data-k="name" data-i="${i}" value="${esc(ln.name)}" placeholder="DETONATORS, ELECTRONIC PROGRAMMABLE" /></label>
         <label class="f c6"><span class="lab" style="font-size:10px">Product description</span><input data-k="desc" data-i="${i}" value="${esc(ln.desc)}" placeholder="e.g. Titanium 20.0m" /></label>
         <label class="f c3"><span class="lab" style="font-size:10px"># Packages</span><input data-k="packages" data-i="${i}" type="number" min="0" value="${esc(ln.packages)}" /></label>
-        <label class="f c3"><span class="lab" style="font-size:10px">Quantity</span><input data-k="quantity" data-i="${i}" type="number" min="0" value="${esc(ln.quantity)}" /></label>
+        <label class="f c3"><span class="lab" style="font-size:10px">Quantity (total units)</span><input data-k="quantity" data-i="${i}" type="number" min="0" value="${esc(ln.quantity)}" title="TOTAL units on this line across all its cases — e.g. 5 cases of 100 = 500" /></label>
         <label class="f c3"><span class="lab" style="font-size:10px">NEM g/unit</span><input data-k="nem" data-i="${i}" type="number" min="0" step="0.01" value="${esc(ln.nem)}" title="Net explosive mass per unit — auto-calcs the line NEQ" /></label>
         <label class="f c3"><span class="lab" style="font-size:10px">NEQ (kg) · ${ln.neqManual?'manual':'auto'}</span><input data-k="neq" data-i="${i}" type="number" min="0" step="0.001" value="${esc(ln.neqManual ? ln.neq : autoNeq(ln).toFixed(3))}" title="Net explosive quantity for this line (kg). Auto = qty × NEM; type to override (e.g. det cord by metre, boosters, bulk emulsion)." /></label>
       </div>`;
@@ -330,7 +339,7 @@ function renderDoc(){
       <caption>Dangerous goods description</caption>
       <thead><tr>
         <th>UN No.</th><th>Shipping name</th><th class="num">Class</th><th class="num">PG</th>
-        <th>Product description</th><th class="num"># Packages</th><th class="num">Quantity</th>
+        <th>Product description</th><th class="num"># Packages</th><th class="num">Quantity<br/><span style="font-weight:400;font-size:7.5px;text-transform:none;letter-spacing:0;">(total units)</span></th>
       </tr></thead>
       <tbody>${rows}</tbody>
     </table>
@@ -354,7 +363,7 @@ function renderDoc(){
       <div class="s">
         <div class="role">Consignor</div>
         <div class="sigline"><div class="l"><div class="cap">Print name</div><div class="u">${esc(f.consignor)}</div></div></div>
-        <div class="sigline"><div class="l"><div class="cap">Signature</div><div class="u"></div></div><div class="l" style="max-width:32mm"><div class="cap">Date</div><div class="u">${esc(f.date)}</div></div></div>
+        <div class="sigline"><div class="l"><div class="cap">Signature</div><div class="u">${state.consignorSig?`<img src="${state.consignorSig}" alt="signature" style="height:13mm;max-width:48mm;object-fit:contain;display:block;" />`:""}</div></div><div class="l" style="max-width:32mm"><div class="cap">Date</div><div class="u">${esc(f.date)}</div></div></div>
       </div>
       <div class="s">
         <div class="role">Driver / carrier / consignee</div>
@@ -429,6 +438,7 @@ async function saveAndPrint(){
     total_packages: d.totPkg, total_quantity: d.totQty, total_neq_kg: +d.totNeq.toFixed(3),
     include_neq: d.f.neq, classes: d.classes.join(", "),
     lines_json: JSON.stringify(d.lines),
+    consignor_sig: state.consignorSig || "",
   };
   try {
     // text/plain body (default for a string) avoids a CORS preflight to Apps Script.
@@ -466,9 +476,26 @@ $("newBtn").onclick = ()=>{
   ["f_po","f_to","f_truck","f_trailer","f_consignor","f_driver"].forEach(id=>$(id).value="");
   $("f_from").value = "Nairn Det Plant"; $("f_neq").checked = true;
   $("f_date").value = new Date().toISOString().slice(0,10);
-  state.lines = [blankLine()]; state.number = ""; state.logged = false; render();
+  state.lines = [blankLine()]; state.number = ""; state.logged = false; state.consignorSig = "";
+  if (window.__clearSig) window.__clearSig();
+  render();
   setStatus("Not yet saved — click <b>Save &amp; Print</b> to record this BOL and get its official number.", "#64748b");
 };
+
+/* ── Consignor signature pad (mouse + touch, offline) ──────────────── */
+(function initSigPad(){
+  const c = $("sigPad"); if(!c) return;
+  const ctx = c.getContext("2d");
+  ctx.lineWidth = 2.6; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#0f172a";
+  let drawing = false, last = null, dirty = false;
+  const pos = (e)=>{ const r = c.getBoundingClientRect(); return { x:(e.clientX - r.left)*(c.width/r.width), y:(e.clientY - r.top)*(c.height/r.height) }; };
+  c.addEventListener("pointerdown", (e)=>{ drawing = true; last = pos(e); try{ c.setPointerCapture(e.pointerId); }catch(_){} e.preventDefault(); });
+  c.addEventListener("pointermove", (e)=>{ if(!drawing) return; const p = pos(e); ctx.beginPath(); ctx.moveTo(last.x,last.y); ctx.lineTo(p.x,p.y); ctx.stroke(); last = p; dirty = true; e.preventDefault(); });
+  const end = ()=>{ if(!drawing) return; drawing = false; if(dirty){ state.consignorSig = c.toDataURL("image/png"); markDirty(); renderDoc(); } };
+  c.addEventListener("pointerup", end); c.addEventListener("pointerleave", end); c.addEventListener("pointercancel", end);
+  window.__clearSig = ()=>{ ctx.clearRect(0,0,c.width,c.height); dirty = false; };
+  $("sigClear").onclick = ()=>{ window.__clearSig(); state.consignorSig = ""; markDirty(); renderDoc(); };
+})();
 
 /* init */
 $("f_date").value = new Date().toISOString().slice(0,10);

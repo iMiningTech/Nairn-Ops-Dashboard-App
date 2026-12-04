@@ -223,7 +223,7 @@ function correctBol_(b) {
 // it cannot touch inventory, the real BOL register, or anything else — safe to
 // expose in the HTML that goes to everyone. Dashboard shows the log read-only.
 var MANUAL_BOL_HEADERS = ['BOL_No', 'Logged_At', 'Date', 'PO', 'Ship_From', 'Ship_To', 'Truck', 'Trailer',
-  'Consignor', 'Driver', 'Total_Packages', 'Total_Quantity', 'Total_NEQ_kg', 'Include_NEQ', 'Classes', 'Lines_JSON', 'Status'];
+  'Consignor', 'Driver', 'Total_Packages', 'Total_Quantity', 'Total_NEQ_kg', 'Include_NEQ', 'Classes', 'Lines_JSON', 'Status', 'Consignor_Sig'];
 
 function logManualBol_(b) {
   var lock = LockService.getScriptLock();
@@ -245,7 +245,7 @@ function logManualBol_(b) {
     sh.appendRow([bolNo, loggedAt, b.date || '', b.po || '', b.ship_from || '', b.ship_to || '',
       b.truck || '', b.trailer || '', b.consignor || '', b.driver || '',
       b.total_packages || 0, b.total_quantity || 0, b.total_neq_kg || 0, b.include_neq ? 'TRUE' : 'FALSE',
-      b.classes || '', b.lines_json || '', 'Logged']);
+      b.classes || '', b.lines_json || '', 'Logged', b.consignor_sig || '']);
     return { bol_no: bolNo, logged_at: loggedAt };
   } finally {
     lock.releaseLock();
@@ -298,7 +298,8 @@ function manualBols_() {
       include_neq: str_(r['Include_NEQ']).toUpperCase() === 'TRUE',
       classes: str_(r['Classes']),
       lines_json: str_(r['Lines_JSON']),
-      status: str_(r['Status']) || 'Logged'
+      status: str_(r['Status']) || 'Logged',
+      consignor_sig: str_(r['Consignor_Sig'])
     };
   }) };
 }

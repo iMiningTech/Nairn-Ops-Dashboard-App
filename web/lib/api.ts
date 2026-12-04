@@ -195,6 +195,7 @@ export type ManualBol = {
   consignor: string; driver: string;
   total_packages: number; total_quantity: number; total_neq_kg: number;
   include_neq: boolean; classes: string; lines_json: string; status: string;
+  consignor_sig: string;   // optional drawn consignor signature, PNG data URL
 };
 
 // An issued Goods Return note, from the Return_Register tab (immutable once
@@ -549,7 +550,7 @@ function mapManualBol(r: Record<string, string>): ManualBol {
     consignor: r["Consignor"] ?? "", driver: r["Driver"] ?? "",
     total_packages: toNum(r["Total_Packages"]), total_quantity: toNum(r["Total_Quantity"]), total_neq_kg: toNum(r["Total_NEQ_kg"]),
     include_neq: /true/i.test(r["Include_NEQ"] ?? ""), classes: r["Classes"] ?? "",
-    lines_json: r["Lines_JSON"] ?? "", status: r["Status"] || "Logged",
+    lines_json: r["Lines_JSON"] ?? "", status: r["Status"] || "Logged", consignor_sig: r["Consignor_Sig"] ?? "",
   };
 }
 
