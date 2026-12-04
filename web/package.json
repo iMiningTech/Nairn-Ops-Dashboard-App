@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "prebuild": "node -e \"require('fs').copyFileSync('../tools/BME-BOL-Generator.html','public/bol-generator.html')\"",
     "build": "next build",
     "start": "next start",
     "lint": "next lint"

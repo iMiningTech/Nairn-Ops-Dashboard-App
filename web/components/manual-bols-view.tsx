@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Printer, X, RotateCcw, Ban, FileStack, RefreshCw } from "lucide-react";
+import { Printer, X, RotateCcw, Ban, FileStack, RefreshCw, ExternalLink } from "lucide-react";
 import { api, type ManualBol } from "@/lib/api";
 import { Card, CardBody, Stat } from "@/components/ui";
 import { fmtNum } from "@/lib/utils";
@@ -68,7 +68,10 @@ export function ManualBolsView() {
         <CardBody>
           <div className="mb-3 flex items-center justify-between gap-3">
             <h2 className="flex items-center gap-2 text-sm font-semibold"><FileStack size={16} className="text-accent" /> Manual BOL ledger</h2>
-            <button onClick={load} className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs hover:bg-bg"><RefreshCw size={13} /> Refresh</button>
+            <div className="flex items-center gap-2">
+              <a href="/bol-generator.html" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90"><ExternalLink size={13} /> Open BOL generator</a>
+              <button onClick={load} className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs hover:bg-bg"><RefreshCw size={13} /> Refresh</button>
+            </div>
           </div>
           <p className="mb-4 text-xs text-muted">
             Every Bill of Lading created in the <b>standalone BME BOL generator</b> (handed out company-wide) is recorded here with its own sequential number <span className="font-mono">BOL-M-YYYY-NNNN</span>. These are free-form shipping documents, <b>separate</b> from the inventory-backed BOL register above — they are never reconciled and never lock a box. Reprint a copy for a customer, or void a bad entry.
