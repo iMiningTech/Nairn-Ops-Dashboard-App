@@ -5,8 +5,16 @@ import { createPortal } from "react-dom";
 import { Printer, X, FileText, AlertTriangle, RotateCcw, PenLine, Ban, Undo2 } from "lucide-react";
 import { api, type InventoryItem, type Transaction, type IssuedBol, type Signature, type ReturnDismissal } from "@/lib/api";
 import { buildBol, quantityAsOf, draftBolNumber, type Bol, type BolLine } from "@/lib/bol";
+import { saleEvents, type SaleEvent } from "@/lib/sales";
 import { Card, CardBody, Stat } from "@/components/ui";
 import { fmtNum, fmtDate, fmtTime, dateKey } from "@/lib/utils";
+
+// One shippable sale = a Status→Sold draw (the amount actually drawn, which may be
+// a partial pull from a pool box that stays on-site). The box-centric "Sold boxes"
+// model couldn't represent those; a draw can, and a box sold twice across two POs
+// is two draws. Keyed by QR + PO so each is tracked independently on the register.
+type Draw = SaleEvent & { key: string; item: InventoryItem | undefined };
+const drawKeyOf = (qr: string, po: string) => `${qr}::${poNorm(po)}`;
 
 const CONSIGNOR_FROM = "Nairn Det Plant";
 const CONSIGNOR_SIGNER = "Justin James";
@@ -28,19 +36,7 @@ const poNorm = (s: string) => s.trim().toUpperCase();
 const isConsignorRole = (s: Signature) => s.role.trim().toLowerCase() === "consignor";
 
 export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transaction[] }) {
-  // When each box was marked Sold (set aside) — from the Status→Sold transaction.
-  const soldAt = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const t of txns) {
-      if (t.field !== "Status" || t.new_value !== "Sold" || !t.timestamp) continue;
-      const prev = m.get(t.qr);
-      if (!prev || (Date.parse(t.timestamp) || 0) > (Date.parse(prev) || 0)) m.set(t.qr, t.timestamp);
-    }
-    return m;
-  }, [txns]);
-  const soldOn = (i: InventoryItem) => soldAt.get(i.qr) || i.last_updated_at;
-
-  // "Removed from list" dismissals — a Sold box a manager took off the BOL list
+  // "Removed from list" dismissals — a sale a manager took off the BOL list
   // (e.g. legacy junk never actually shipped). Reuses the same store as the
   // Returns tab's "not a return"; a box reappears if it's re-sold later.
   const [dismissals, setDismissals] = useState<ReturnDismissal[]>([]);
@@ -52,17 +48,25 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
     return m;
   }, [dismissals]);
 
-  const eligible = useMemo(() => items.filter((i) => {
-    if (i.status !== "Sold") return false;
-    const dz = dismissedMap.get(i.qr);                 // removed from the list?
-    if (dz != null && (Date.parse(soldOn(i) || "") || 0) <= dz) return false;
+  // Every sale draw (box + PO + the amount actually drawn), newest first. A partial
+  // pool pull stays here even though its box reconciled back to Active — the box's
+  // status no longer gates the BOL; the sale does.
+  const allDraws = useMemo<Draw[]>(() => {
+    const byQr = new Map(items.map((i) => [i.qr, i]));
+    return saleEvents(items, txns).map((e) => ({ ...e, key: drawKeyOf(e.qr, e.po), item: byQr.get(e.qr) }));
+  }, [items, txns]);
+  // Shown draws: a resolvable box, a positive drawn quantity, not removed from the list.
+  const draws = useMemo(() => allDraws.filter((d) => {
+    if (!d.item || d.qty <= 0) return false;
+    const dz = dismissedMap.get(d.qr);                 // removed from the list?
+    if (dz != null && (Date.parse(d.at || "") || 0) <= dz) return false;
     return true;
-  }).sort((a, b) => (Date.parse(soldOn(b) || "") || 0) - (Date.parse(soldOn(a) || "") || 0)), [items, soldAt, dismissedMap]); // eslint-disable-line
+  }).sort((a, b) => (Date.parse(b.at || "") || 0) - (Date.parse(a.at || "") || 0)), [allDraws, dismissedMap]);
   const groups = useMemo(() => {
-    const m = new Map<string, InventoryItem[]>();
-    for (const i of eligible) { const k = i.customer || "(no customer)"; if (!m.has(k)) m.set(k, []); m.get(k)!.push(i); }
-    return Array.from(m, ([customer, boxes]) => ({ customer, boxes }));
-  }, [eligible]);
+    const m = new Map<string, Draw[]>();
+    for (const d of draws) { const k = d.customer || "(no customer)"; if (!m.has(k)) m.set(k, []); m.get(k)!.push(d); }
+    return Array.from(m, ([customer, ds]) => ({ customer, draws: ds }));
+  }, [draws]);
 
   // Issued-BOL history + which box QRs are already on a BOL. Voided BOLs (a
   // mistaken duplicate that was killed) are dropped — they neither show in the
@@ -89,17 +93,28 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
     catch (e) { window.alert(e instanceof Error ? e.message : String(e)); }
     finally { setCorrecting(null); }
   }
-  const usedQr = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const b of history) b.box_qrs.split(",").map((s) => s.trim()).filter(Boolean).forEach((qr) => m.set(qr, b.bol_no));
-    return m;
+  // A draw (QR + PO) is shipped when a live BOL for the SAME PO already holds that
+  // box. Legacy BOLs saved no PO → fall back to QR-only so an already-shipped box
+  // doesn't resurface as an open draw.
+  const usedDraw = useMemo(() => {
+    const byKey = new Map<string, string>();      // "qr::PO" -> bol_no
+    const legacyQr = new Map<string, string>();   // qr -> bol_no (BOLs with no PO stored)
+    for (const b of history) {
+      const bp = poNorm(b.po || "");
+      for (const qr of b.box_qrs.split(",").map((s) => s.trim()).filter(Boolean)) {
+        byKey.set(drawKeyOf(qr, b.po || ""), b.bol_no);
+        if (!bp) legacyQr.set(qr, b.bol_no);
+      }
+    }
+    return { byKey, legacyQr };
   }, [history]);
+  const shippedOf = (d: Draw) => usedDraw.byKey.get(d.key) || usedDraw.legacyQr.get(d.qr);
 
   const [dismissing, setDismissing] = useState(false);
-  async function removeFromList(boxes: InventoryItem[]) {
-    if (!boxes.length) return;
+  async function removeFromList(ds: Draw[]) {
+    if (!ds.length) return;
     const reason = window.prompt(
-      `Remove ${boxes.length} box(es) from the BOL list? They stop showing here as set-aside stock. Nothing on the box or the log changes, and if a box is re-sold later it comes back. Reason (optional):`,
+      `Remove ${ds.length} sale(s) from the BOL list? They stop showing here as to-ship. Nothing on the box or the log changes, and a later sale of the box comes back. Reason (optional):`,
       "legacy / not shipping",
     );
     if (reason === null) return;
@@ -107,8 +122,8 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
     try { by = localStorage.getItem("nairn_editor") || "dashboard"; } catch { /* ignore */ }
     setDismissing(true);
     try {
-      await api.dismissReturn(boxes.map((b) => ({ qr: b.qr, return_ts: soldOn(b) || "" })), by, `BOL list: ${reason}`);
-      setSel((s) => { const n = new Set(s); boxes.forEach((b) => n.delete(b.qr)); return n; });
+      await api.dismissReturn(ds.map((d) => ({ qr: d.qr, return_ts: d.at || "" })), by, `BOL list: ${reason}`);
+      setSel((s) => { const n = new Set(s); ds.forEach((d) => n.delete(d.key)); return n; });
       loadDismissals();
     } catch (e) { window.alert(e instanceof Error ? e.message : String(e)); }
     finally { setDismissing(false); }
@@ -119,41 +134,44 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
     catch (e) { window.alert(e instanceof Error ? e.message : String(e)); }
     finally { setDismissing(false); }
   }
-  // Dismissed boxes that are still Sold (so "restore" would bring them back here).
-  const removedBoxes = useMemo(
-    () => items.filter((i) => i.status === "Sold" && dismissedMap.has(i.qr) && (Date.parse(soldOn(i) || "") || 0) <= (dismissedMap.get(i.qr) || 0)),
-    [items, dismissedMap], // eslint-disable-line react-hooks/exhaustive-deps
+  // Draws removed from the list (dismissed on/after the sale) — still resolvable, so
+  // "restore" brings them back.
+  const removedDraws = useMemo(
+    () => allDraws.filter((d) => d.item && d.qty > 0 && dismissedMap.has(d.qr) && (Date.parse(d.at || "") || 0) <= (dismissedMap.get(d.qr) || 0)),
+    [allDraws, dismissedMap],
   );
 
   // Captured receiver signatures (Signatures tab), looked up by PO number.
   const [signatures, setSignatures] = useState<Signature[]>([]);
   useEffect(() => { api.signatures().then((r) => setSignatures(r.items)).catch(() => {}); }, []);
-  // Latest PO per box from PO_UPDATE transactions (field PO_Number) — matches the
-  // sales-history derivation, so a box's PO is found even when it's only in the log.
+  const itemByQr = useMemo(() => new Map(items.map((i) => [i.qr, i])), [items]);
+  // Latest PO per box from PO_UPDATE transactions — only for reconstructing a legacy
+  // BOL's PO on reprint (new BOLs store their own PO).
   const poByQr = useMemo(() => {
     const m = new Map<string, string>();
     for (const t of txns) if (t.field === "PO_Number" && t.new_value) m.set(t.qr, t.new_value);
     return m;
   }, [txns]);
-  const itemByQr = useMemo(() => new Map(items.map((i) => [i.qr, i])), [items]);
   const poForQr = (qr: string) => itemByQr.get(qr)?.po_number || poByQr.get(qr) || "";
 
-  // An issued BOL recomputed from what ACTUALLY shipped: its stored box list, each
-  // box's quantity AS OF the BOL date (from the log), via the shared helper. BOLs
-  // issued before the quantity fix summed Original_Quantity (the case template), so
-  // one that re-shipped a partially-returned box overstates — and that figure feeds
-  // the invoice. A reprint uses this so the printed document is correct; for a BOL
-  // that was already right it's identical. Falls back to the stored snapshot if the
-  // boxes are no longer in inventory.
+  // An issued BOL as what ACTUALLY shipped. Sale-draw BOLs (a PO is stored) recorded
+  // the exact drawn quantities in lines_json — authoritative, since a partial pull
+  // is NOT the box's current/as-of quantity. Legacy BOLs (no PO) are recomputed from
+  // each box's quantity as of the BOL date, which corrects ones built off the old
+  // case-template total. Falls back to the stored snapshot if boxes are gone.
   const liveBolNote = (r: IssuedBol): Bol => {
+    const stored = (): Bol => {
+      let lines: BolLine[] = [];
+      try { lines = JSON.parse(r.lines_json || "[]"); } catch { /* ignore */ }
+      return { lines, totalPackages: r.total_packages, totalQuantity: r.total_quantity, totalNemKg: r.total_neq_kg,
+        classes: r.classes.split(",").map((s) => s.trim()).filter(Boolean), customers: [] };
+    };
+    if (r.po && r.po.trim()) { const s = stored(); if (s.lines.length) return s; }
     const qrs = r.box_qrs.split(",").map((s) => s.trim()).filter(Boolean);
     const asOf = dateKey(r.date) || dateKey(r.created_at) || "";
     const boxes = qrs.map((qr) => itemByQr.get(qr)).filter(Boolean) as InventoryItem[];
     if (boxes.length) return buildBol(boxes, (b) => { const q = quantityAsOf(txns, b.qr, asOf); return q != null ? q : b.original_quantity; });
-    let lines: BolLine[] = [];
-    try { lines = JSON.parse(r.lines_json || "[]"); } catch { /* ignore */ }
-    return { lines, totalPackages: r.total_packages, totalQuantity: r.total_quantity, totalNemKg: r.total_neq_kg,
-      classes: r.classes.split(",").map((s) => s.trim()).filter(Boolean), customers: [] };
+    return stored();
   };
   const actualShipped = (r: IssuedBol): number => liveBolNote(r).totalQuantity;
   const bolDrift = useMemo(
@@ -163,9 +181,8 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
       .filter((x) => Math.round(x.actual) !== Math.round(x.stored)),
     [history, txns, itemByQr], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  const poFor = (i: InventoryItem) => i.po_number || poByQr.get(i.qr) || "";
 
-  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [sel, setSel] = useState<Set<string>>(new Set());   // selected draw keys (qr::PO)
   const [fields, setFields] = useState({ date: fmtDate(new Date().toISOString()), shipTo: "", truck: "", trailer: "", consignor: "", driver: "", signatureUrl: "", receiverDate: "", consignorSigUrl: "", consignorStamp: "", consignorDate: "" });
   const [consignorSign, setConsignorSign] = useState(() => { try { return localStorage.getItem("nairn_consignor_sign") === "1"; } catch { return false; } });
   const [includeNeq, setIncludeNeq] = useState(false);
@@ -173,18 +190,30 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
   const [registering, setRegistering] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
 
-  const selectedBoxes = useMemo(() => eligible.filter((i) => sel.has(i.qr)), [eligible, sel]);
-  const bol = useMemo(() => buildBol(selectedBoxes), [selectedBoxes]);
+  const selectedDraws = useMemo(() => draws.filter((d) => sel.has(d.key)), [draws, sel]);
+  const selectedBoxes = useMemo(() => {
+    const seen = new Set<string>(); const out: InventoryItem[] = [];
+    for (const d of selectedDraws) if (d.item && !seen.has(d.qr)) { seen.add(d.qr); out.push(d.item); }
+    return out;
+  }, [selectedDraws]);
+  // The drawn quantity per box across the selected draws — what buildBol puts on the line.
+  const drawnByQr = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const d of selectedDraws) m.set(d.qr, (m.get(d.qr) || 0) + d.qty);
+    return m;
+  }, [selectedDraws]);
+  const bol = useMemo(() => buildBol(selectedBoxes, (b) => drawnByQr.get(b.qr) ?? b.current_quantity), [selectedBoxes, drawnByQr]);
   const draftNo = useMemo(() => draftBolNumber(selectedBoxes), [selectedBoxes]);
+  const selectedPos = useMemo(() => Array.from(new Set(selectedDraws.map((d) => d.po).filter(Boolean))), [selectedDraws]);
 
   // Signatures whose PO matches a PO on the current selection. A PO can have more
   // than one signature (split deliveries / multiple scan sessions) → show them all.
   const matchingSigs = useMemo(() => {
-    const pos = new Set(selectedBoxes.map(poFor).filter(Boolean).map(poNorm));
+    const pos = new Set(selectedPos.map(poNorm));
     if (!pos.size) return [];
     return signatures.filter((s) => s.po_number && s.drive_url && pos.has(poNorm(s.po_number)))
       .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0));
-  }, [selectedBoxes, signatures, poByQr]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedPos, signatures]);
   const matchPos = useMemo(() => Array.from(new Set(matchingSigs.map((s) => s.po_number))), [matchingSigs]);
   // Route captured signatures to the right block by Role. Consignor rows are the
   // shipper's signature; everything else (incl. legacy blank-Role rows) is the
@@ -208,27 +237,27 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
     setFields((f) => ({ ...f, consignor: saleOperator, consignorSigUrl: "", consignorStamp: AUTO_STAMP }));
   const clearConsignorSig = () => setFields((f) => ({ ...f, consignorSigUrl: "", consignorStamp: "", consignorDate: "" }));
 
-  const toggle = (qr: string) => setSel((s) => { const n = new Set(s); n.has(qr) ? n.delete(qr) : n.add(qr); return n; });
-  const toggleGroup = (boxes: InventoryItem[]) => setSel((s) => {
-    const n = new Set(s); const all = boxes.every((b) => n.has(b.qr));
-    boxes.forEach((b) => all ? n.delete(b.qr) : n.add(b.qr)); return n;
+  const toggle = (key: string) => setSel((s) => { const n = new Set(s); n.has(key) ? n.delete(key) : n.add(key); return n; });
+  const toggleGroup = (ds: Draw[]) => setSel((s) => {
+    const n = new Set(s); const all = ds.every((d) => n.has(d.key));
+    ds.forEach((d) => all ? n.delete(d.key) : n.add(d.key)); return n;
   });
-  // Master "select all": every eligible box NOT already on a BOL (so a large
-  // collection is one click, and boxes already shipped aren't re-selected).
-  const selectable = useMemo(() => eligible.filter((b) => !usedQr.has(b.qr)), [eligible, usedQr]);
-  const allSelectableSelected = selectable.length > 0 && selectable.every((b) => sel.has(b.qr));
+  // Master "select all": every draw NOT already shipped (so a large collection is one
+  // click, and already-shipped sales aren't re-selected).
+  const selectable = useMemo(() => draws.filter((d) => !shippedOf(d)), [draws, usedDraw]); // eslint-disable-line react-hooks/exhaustive-deps
+  const allSelectableSelected = selectable.length > 0 && selectable.every((d) => sel.has(d.key));
   const toggleSelectAll = () => setSel((s) => {
     const n = new Set(s);
-    if (selectable.every((b) => n.has(b.qr))) selectable.forEach((b) => n.delete(b.qr));
-    else selectable.forEach((b) => n.add(b.qr));
+    if (selectable.every((d) => n.has(d.key))) selectable.forEach((d) => n.delete(d.key));
+    else selectable.forEach((d) => n.add(d.key));
     return n;
   });
-  // Ordering: boxes/collections NOT yet on a BOL float to the top (the actionable
-  // ones); already-shipped boxes sink. Ties break by most-recently sold.
-  const grpOpen = (bs: InventoryItem[]) => bs.some((b) => !usedQr.has(b.qr));
-  const boxOrder = (a: InventoryItem, b: InventoryItem) =>
-    (usedQr.has(a.qr) ? 1 : 0) - (usedQr.has(b.qr) ? 1 : 0)
-    || (Date.parse(soldOn(b) || "") || 0) - (Date.parse(soldOn(a) || "") || 0);
+  // Ordering: sales NOT yet on a BOL float to the top (the actionable ones);
+  // already-shipped sink. Ties break by most-recent sale.
+  const grpOpen = (ds: Draw[]) => ds.some((d) => !shippedOf(d));
+  const drawOrder = (a: Draw, b: Draw) =>
+    (shippedOf(a) ? 1 : 0) - (shippedOf(b) ? 1 : 0)
+    || (Date.parse(b.at || "") || 0) - (Date.parse(a.at || "") || 0);
 
   // Resolve the consignor block by precedence, honouring anything already set on
   // the form. Order: (1) a name/signature the operator entered or attached →
@@ -266,7 +295,7 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
 
   function generate() {
     const shipTo = fields.shipTo.trim() || bol.customers.join(", ");
-    const po = Array.from(new Set(selectedBoxes.map(poFor).filter(Boolean))).join(", ");
+    const po = selectedPos.join(", ");
     setRegError(null);
     const docDate = fields.date.trim() || fmtDate(new Date().toISOString());   // never blank
     const receiverDate = fields.receiverDate || docDate;   // consignee date — always populated
@@ -285,7 +314,7 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
         truck: doc.truck, trailer: doc.trailer, consignor: doc.consignor, driver: doc.driver, include_neq: doc.includeNeq,
         total_packages: doc.bol.totalPackages, total_quantity: doc.bol.totalQuantity, total_neq_kg: +doc.bol.totalNemKg.toFixed(3),
         classes: doc.bol.classes.join(", "), box_qrs: doc.qrs.join(","), lines_json: JSON.stringify(doc.bol.lines),
-        signature_url: doc.signatureUrl,
+        signature_url: doc.signatureUrl, po: doc.po,
       });
       setDoc((d) => (d ? { ...d, number: r.bol_no, issued: true } : d));
       setSel(new Set());
@@ -302,8 +331,9 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
     // total. Identical to the stored figures for a BOL that was already right.
     const bolObj = liveBolNote(r);
     const qrs = r.box_qrs.split(",").map((s) => s.trim()).filter(Boolean);
-    const pos = new Set(qrs.map(poForQr).filter(Boolean).map(poNorm));
-    const po = Array.from(new Set(qrs.map(poForQr).filter(Boolean))).join(", ");
+    // Prefer the PO stored on the BOL (sale-draw BOLs); fall back to the boxes' PO for legacy rows.
+    const po = (r.po && r.po.trim()) ? r.po : Array.from(new Set(qrs.map(poForQr).filter(Boolean))).join(", ");
+    const pos = new Set(po.split(",").map((s) => poNorm(s)).filter(Boolean));
     // All signatures captured for this BOL's PO(s) — drives both the date and the
     // consignor block below.
     const poSigs = pos.size ? signatures.filter((s) => s.po_number && pos.has(poNorm(s.po_number))) : [];
@@ -361,7 +391,7 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
   return (
     <>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat label="Boxes set aside (Sold)" value={fmtNum(eligible.length)} />
+        <Stat label="Sales to ship" value={fmtNum(draws.filter((d) => !shippedOf(d)).length)} />
         <Stat label="Selected for this BOL" value={fmtNum(sel.size)} status={sel.size ? "ok" : undefined} />
         <Stat label="Line items" value={bol.lines.length} />
         <Stat label="Issued BOLs" value={fmtNum(history.length)} />
@@ -468,54 +498,54 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
             </div>
           </div>
           {groups.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border py-8 text-center text-sm text-muted">No boxes are marked Sold yet. Scan + sell boxes in the app, then they appear here.</div>
+            <div className="rounded-xl border border-dashed border-border py-8 text-center text-sm text-muted">No sales to ship yet. Sell boxes (full or partial pool draws) in the app, then they appear here.</div>
           ) : (
             <div className="max-h-[26rem] space-y-3 overflow-auto">
-              {groups.slice().sort((a, b) => (grpOpen(b.boxes) ? 1 : 0) - (grpOpen(a.boxes) ? 1 : 0)).map(({ customer, boxes }) => {
-                // Split each customer's boxes by PO so separate collections are
+              {groups.slice().sort((a, b) => (grpOpen(b.draws) ? 1 : 0) - (grpOpen(a.draws) ? 1 : 0)).map(({ customer, draws: cds }) => {
+                // Split each customer's sales by PO so separate collections are
                 // distinguishable — each PO cluster gets its own select-all toggle.
-                // Open (not-yet-on-a-BOL) collections and boxes float to the top.
-                const byPo = new Map<string, InventoryItem[]>();
-                for (const b of boxes) { const k = poForQr(b.qr) || "(no PO)"; if (!byPo.has(k)) byPo.set(k, []); byPo.get(k)!.push(b); }
-                const poGroups = Array.from(byPo, ([po, bs]) => ({ po, bs: bs.slice().sort(boxOrder) }))
-                  .sort((a, b) => (grpOpen(b.bs) ? 1 : 0) - (grpOpen(a.bs) ? 1 : 0)
+                // Open (not-yet-on-a-BOL) collections and sales float to the top.
+                const byPo = new Map<string, Draw[]>();
+                for (const d of cds) { const k = d.po || "(no PO)"; if (!byPo.has(k)) byPo.set(k, []); byPo.get(k)!.push(d); }
+                const poGroups = Array.from(byPo, ([po, ds]) => ({ po, ds: ds.slice().sort(drawOrder) }))
+                  .sort((a, b) => (grpOpen(b.ds) ? 1 : 0) - (grpOpen(a.ds) ? 1 : 0)
                     || (a.po === "(no PO)" ? 1 : 0) - (b.po === "(no PO)" ? 1 : 0)
                     || a.po.localeCompare(b.po, undefined, { numeric: true }));
                 return (
                 <div key={customer} className="rounded-xl border border-border">
                   <label className="flex cursor-pointer items-center gap-2 border-b border-border bg-bg px-3 py-2 text-sm font-semibold text-fg">
-                    <input type="checkbox" checked={boxes.every((b) => sel.has(b.qr))} onChange={() => toggleGroup(boxes)} />
-                    {customer} <span className="font-normal text-muted">· {boxes.length} box(es) · {poGroups.length} PO(s)</span>
+                    <input type="checkbox" checked={cds.every((d) => sel.has(d.key))} onChange={() => toggleGroup(cds)} />
+                    {customer} <span className="font-normal text-muted">· {cds.length} sale(s) · {poGroups.length} PO(s)</span>
                   </label>
-                  {poGroups.map(({ po, bs }) => (
+                  {poGroups.map(({ po, ds }) => (
                     <div key={po}>
                       <div className="flex items-center gap-2 border-b border-border bg-bg/50 px-3 py-1.5 pl-5 text-xs font-medium text-fg">
                         <label className="flex flex-1 cursor-pointer items-center gap-2">
-                          <input type="checkbox" checked={bs.every((b) => sel.has(b.qr))} onChange={() => toggleGroup(bs)} />
+                          <input type="checkbox" checked={ds.every((d) => sel.has(d.key))} onChange={() => toggleGroup(ds)} />
                           <span className={po === "(no PO)" ? "text-warn" : "text-accent"}>PO {po}</span>
-                          <span className="font-normal text-muted">· {bs.length} box(es) · {fmtNum(bs.reduce((s, b) => s + b.current_quantity, 0))} u</span>
+                          <span className="font-normal text-muted">· {ds.length} sale(s) · {fmtNum(ds.reduce((s, d) => s + d.qty, 0))} u</span>
                         </label>
                         {api.bolEnabled && (
-                          <button onClick={() => removeFromList(bs)} disabled={dismissing} title="Remove this PO cluster from the BOL list"
+                          <button onClick={() => removeFromList(ds)} disabled={dismissing} title="Remove this PO cluster from the BOL list"
                             className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border px-2 py-0.5 font-normal text-muted hover:border-danger hover:text-danger disabled:opacity-50">
                             <Ban size={12} /> Remove
                           </button>
                         )}
                       </div>
                       <div className="divide-y divide-border">
-                        {bs.map((b) => {
-                          const used = usedQr.get(b.qr);
+                        {ds.map((d) => {
+                          const used = shippedOf(d);
                           return (
-                            <label key={b.qr} className="flex cursor-pointer items-center gap-2 px-3 py-1.5 pl-8 text-sm hover:bg-bg/60">
-                              <input type="checkbox" checked={sel.has(b.qr)} onChange={() => toggle(b.qr)} />
-                              <span className="flex-1 truncate">{b.description || b.qr}</span>
+                            <label key={d.key} className="flex cursor-pointer items-center gap-2 px-3 py-1.5 pl-8 text-sm hover:bg-bg/60">
+                              <input type="checkbox" checked={sel.has(d.key)} onChange={() => toggle(d.key)} />
+                              <span className="flex-1 truncate">{d.description || d.qr}</span>
                               {used && <span className="shrink-0 rounded bg-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-danger" title="Already on a BOL">on {used}</span>}
-                              <span className="w-32 shrink-0 text-right text-xs text-muted" title="Marked Sold / set aside">{fmtTime(soldOn(b))}</span>
-                              <span className="w-16 shrink-0 text-right tabular-nums text-muted" title="Current quantity in the box">{fmtNum(b.current_quantity)} u</span>
-                              <span className="hidden w-28 shrink-0 truncate text-right text-xs text-muted sm:inline">{b.qr}</span>
+                              <span className="w-32 shrink-0 text-right text-xs text-muted" title="When this sale was processed">{fmtTime(d.at)}</span>
+                              <span className="w-16 shrink-0 text-right tabular-nums font-medium text-fg" title="Quantity drawn in this sale">{fmtNum(d.qty)} u</span>
+                              <span className="hidden w-28 shrink-0 truncate text-right text-xs text-muted sm:inline">{d.qr}</span>
                               {api.bolEnabled && (
-                                <button onClick={(e) => { e.preventDefault(); e.stopPropagation(); removeFromList([b]); }} disabled={dismissing}
-                                  title="Remove this box from the BOL list"
+                                <button onClick={(e) => { e.preventDefault(); e.stopPropagation(); removeFromList([d]); }} disabled={dismissing}
+                                  title="Remove this sale from the BOL list"
                                   className="shrink-0 rounded p-0.5 text-muted hover:text-danger disabled:opacity-50"><Ban size={13} /></button>
                               )}
                             </label>
@@ -529,16 +559,16 @@ export function BolView({ items, txns }: { items: InventoryItem[]; txns: Transac
               })}
             </div>
           )}
-          {removedBoxes.length > 0 && (
+          {removedDraws.length > 0 && (
             <details className="mt-3 rounded-xl border border-border">
               <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-muted">
-                <Ban size={12} className="mb-0.5 mr-1 inline" /> Removed from list ({removedBoxes.length}) — click to review / restore
+                <Ban size={12} className="mb-0.5 mr-1 inline" /> Removed from list ({removedDraws.length}) — click to review / restore
               </summary>
               <div className="max-h-48 divide-y divide-border overflow-auto border-t border-border">
-                {removedBoxes.map((b) => (
-                  <div key={b.qr} className="flex items-center gap-2 px-3 py-1.5 text-xs">
-                    <span className="flex-1 truncate text-muted">{b.description || b.qr} <span className="font-mono">· {b.qr}</span></span>
-                    <button onClick={() => restoreToList([b.qr])} disabled={dismissing}
+                {removedDraws.map((d) => (
+                  <div key={d.key} className="flex items-center gap-2 px-3 py-1.5 text-xs">
+                    <span className="flex-1 truncate text-muted">{d.description || d.qr} <span className="font-mono">· {d.qr}</span>{d.po ? ` · PO ${d.po}` : ""}</span>
+                    <button onClick={() => restoreToList([d.qr])} disabled={dismissing}
                       className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border px-2 py-0.5 hover:bg-bg disabled:opacity-50"><Undo2 size={12} /> Restore</button>
                   </div>
                 ))}

@@ -182,6 +182,7 @@ export type IssuedBol = {
   total_packages: number; total_quantity: number; total_neq_kg: number;
   include_neq: boolean; classes: string; box_qrs: string; lines_json: string; status: string;
   signature_url: string;   // captured receiver signature (embedded on reprint)
+  po: string;              // PO this BOL shipped (sale-draw BOLs); "" for pre-column records
 };
 
 // A free-form Bill of Lading made in the standalone BME-BOL-Generator.html (handed
@@ -548,7 +549,7 @@ function mapIssuedBol(r: Record<string, string>): IssuedBol {
     total_quantity: toNum(r["Total_Quantity"]), total_neq_kg: toNum(r["Total_NEQ_kg"]),
     include_neq: /true/i.test(r["Include_NEQ"] ?? ""), classes: r["Classes"] ?? "",
     box_qrs: r["Box_QRs"] ?? "", lines_json: r["Lines_JSON"] ?? "", status: r["Status"] ?? "",
-    signature_url: r["Signature_URL"] ?? "",
+    signature_url: r["Signature_URL"] ?? "", po: r["PO"] ?? "",
   };
 }
 

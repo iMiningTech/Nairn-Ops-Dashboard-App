@@ -99,9 +99,11 @@ function doPost(e) {
   }
 }
 
+// NOTE: 'PO' was added after launch (sale-draw BOLs) — keep it LAST so columns stay
+// positionally aligned with rows written before it existed (createBol_ backfills the header).
 var BOL_HEADERS = ['BOL_No', 'Created_At', 'Created_By', 'Date', 'Ship_From', 'Ship_To', 'Truck', 'Trailer',
   'Consignor_Name', 'Driver_Name', 'Total_Packages', 'Total_Quantity', 'Total_NEQ_kg', 'Include_NEQ',
-  'Classes', 'Box_QRs', 'Lines_JSON', 'Status', 'Signature_URL'];
+  'Classes', 'Box_QRs', 'Lines_JSON', 'Status', 'Signature_URL', 'PO'];
 
 function createBol_(b) {
   var lock = LockService.getScriptLock();
@@ -110,6 +112,12 @@ function createBol_(b) {
     var ss = _ss();
     var sh = ss.getSheetByName('BOL_Register');
     if (!sh) { sh = ss.insertSheet('BOL_Register'); sh.appendRow(BOL_HEADERS); }
+    else {
+      // Backfill the PO header on a register created before that column existed, so
+      // readTab_ can read it and new rows land in the right column.
+      var hdr0 = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+      if (hdr0.indexOf('PO') === -1) sh.getRange(1, sh.getLastColumn() + 1).setValue('PO');
+    }
     var tz = ss.getSpreadsheetTimeZone();
     var year = Utilities.formatDate(new Date(), tz, 'yyyy');
     var data = sh.getDataRange().getValues();
@@ -124,16 +132,22 @@ function createBol_(b) {
     // returned box) is not a subset of one prior BOL, so it still goes through.
     var qrCol = BOL_HEADERS.indexOf('Box_QRs');
     var statusCol = BOL_HEADERS.indexOf('Status');
+    var poCol = BOL_HEADERS.indexOf('PO');
+    // PO-aware so a partial pool draw can put the SAME box on two different POs' BOLs.
+    // Only a re-registration of the same boxes AND the same PO is a duplicate.
+    var normPo = function (s) { return String(s == null ? '' : s).trim().toUpperCase(); };
     var incoming = String(b.box_qrs || '').split(',').map(function (s) { return s.trim(); }).filter(String);
+    var incomingPo = normPo(b.po);
     if (incoming.length) {
       for (var g = 1; g < data.length; g++) {
         if (String(data[g][statusCol] || '').toLowerCase() !== 'issued') continue;
+        if (normPo(data[g][poCol]) !== incomingPo) continue;   // different PO → not the same shipment
         var existSet = {};
         String(data[g][qrCol] || '').split(',').forEach(function (q) { existSet[q.trim()] = true; });
         var allPresent = incoming.every(function (q) { return existSet[q]; });
         if (allPresent) {
           return { error: 'These ' + incoming.length + ' box(es) are already on ' + String(data[g][0]) +
-            ' (issued ' + String(data[g][1]) + '). No new BOL was created — reprint ' + String(data[g][0]) +
+            ' (issued ' + String(data[g][1]) + ') for PO ' + (incomingPo || '(none)') + '. No new BOL was created — reprint ' + String(data[g][0]) +
             ', or void it first if it was a mistake.', duplicate_of: String(data[g][0]) };
         }
       }
@@ -150,7 +164,7 @@ function createBol_(b) {
     sh.appendRow([bolNo, createdAt, b.created_by || '', b.date || '', b.ship_from || '', b.ship_to || '',
       b.truck || '', b.trailer || '', b.consignor || '', b.driver || '',
       b.total_packages || 0, b.total_quantity || 0, b.total_neq_kg || 0, b.include_neq ? 'TRUE' : 'FALSE',
-      b.classes || '', b.box_qrs || '', b.lines_json || '', 'Issued', b.signature_url || '']);
+      b.classes || '', b.box_qrs || '', b.lines_json || '', 'Issued', b.signature_url || '', b.po || '']);
     return { bol_no: bolNo, created_at: createdAt };
   } finally {
     lock.releaseLock();
@@ -944,7 +958,7 @@ function bols_() {
       total_quantity: num_(r['Total_Quantity']), total_neq_kg: num_(r['Total_NEQ_kg']),
       include_neq: /true/i.test(String(r['Include_NEQ'])), classes: str_(r['Classes']),
       box_qrs: str_(r['Box_QRs']), lines_json: str_(r['Lines_JSON']), status: str_(r['Status']),
-      signature_url: str_(r['Signature_URL']) };
+      signature_url: str_(r['Signature_URL']), po: str_(r['PO']) };
   }).filter(function (b) { return b.bol_no; });
   return { items: items };
 }
