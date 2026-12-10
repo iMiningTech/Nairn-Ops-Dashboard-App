@@ -2,18 +2,31 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>Nairn Det Plant — Sign In / Out</title>
+
+<!-- Installable full-screen kiosk (Android Chrome: ⋮ → Install app / Add to Home screen). -->
+<link rel="manifest" href="/visitors.webmanifest" />
+<meta name="theme-color" content="#0f172a" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="application-name" content="Nairn Sign-In" />
+<link rel="icon" href="/visitors-icon-192.png" />
+<link rel="apple-touch-icon" href="/visitors-icon-192.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Nairn Sign-In" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <style>
   :root{
     --bg:#0f172a; --card:#ffffff; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0;
     --accent:#1d4ed8; --accent-ink:#ffffff; --ok:#15803d; --warn:#b45309; --danger:#b91c1c; --soft:#f1f5f9;
   }
-  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  html,body{ margin:0; height:100%; }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+  html,body{ margin:0; height:100%; overscroll-behavior:none; }
   body{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-    background:linear-gradient(160deg,#0f172a,#1e293b); color:var(--ink); overflow:hidden; }
-  .wrap{ height:100%; display:flex; flex-direction:column; max-width:900px; margin:0 auto; padding:16px; }
+    background:linear-gradient(160deg,#0f172a,#1e293b); color:var(--ink); overflow:hidden;
+    height:100dvh; -webkit-user-select:none; user-select:none; }
+  .wrap{ height:100%; display:flex; flex-direction:column; max-width:900px; margin:0 auto;
+    padding:calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); }
   header{ display:flex; align-items:center; gap:14px; color:#e2e8f0; padding:6px 8px 14px; }
   header img{ height:56px; width:auto; }
   header .ttl{ font-weight:800; font-size:18px; letter-spacing:.01em; line-height:1.1; }
@@ -64,6 +77,17 @@
   .banner{ background:#fef3c7; border:1px solid #fcd34d; color:#92400e; border-radius:10px; padding:8px 12px; font-size:13px; margin-bottom:12px; display:none; }
   .empty{ text-align:center; color:var(--muted); padding:40px 10px; font-size:17px; }
   .hidden{ display:none !important; }
+  input,textarea,.search,.field input{ -webkit-user-select:text; user-select:text; }
+  /* Pending overlay — shown during the sign-in/out round-trip so a tap never feels dead. */
+  #busy{ position:fixed; inset:0; z-index:50; display:none; align-items:center; justify-content:center;
+    background:rgba(15,23,42,.55); backdrop-filter:blur(2px); }
+  #busy.on{ display:flex; }
+  #busy .box{ background:#fff; border-radius:18px; padding:28px 34px; display:flex; flex-direction:column; align-items:center; gap:16px;
+    box-shadow:0 20px 60px rgba(0,0,0,.4); }
+  #busy .msg{ font-size:19px; font-weight:700; color:var(--ink); }
+  .spinner{ width:46px; height:46px; border:5px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
+  .btn:active,.name:active,.big:active{ transform:scale(.98); }
 </style>
 </head>
 <body>
@@ -165,6 +189,8 @@
   </div>
 </div>
 
+<div id="busy"><div class="box"><div class="spinner"></div><div class="msg" id="busyMsg">Working…</div></div></div>
+
 <script>
 const LEDGER_URL = "https://script.google.com/macros/s/AKfycbwOVPQG3trQgfxk5qnRZtCi-12CFs_hMTGFi5YhgUdIvrdySTPcF4lVT6dBpwSvXXloPQ/exec";
 const $ = (id)=>document.getElementById(id);
@@ -192,7 +218,7 @@ document.addEventListener("click",(e)=>{
 /* ── Clock + idle reset ──────────────────────────────── */
 function tick(){ const d=new Date(); $("clock").textContent = d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}); }
 setInterval(tick,1000); tick();
-function resetIdle(){ clearTimeout(idleTimer); idleTimer=setTimeout(()=>{ if(!$("s_home").classList.contains("")){ show("home"); } }, 90000); }
+function resetIdle(){ clearTimeout(idleTimer); idleTimer=setTimeout(()=>{ if($("s_home").classList.contains("hidden")){ show("home"); } }, 90000); }
 ["click","touchstart","keydown"].forEach(ev=>document.addEventListener(ev,resetIdle,{passive:true}));
 
 /* ── Data load (live, with offline cache) ────────────── */
@@ -286,29 +312,35 @@ $("outList").addEventListener("click",(e)=>{
 });
 
 /* ── Write: sign in / out ────────────────────────────── */
+// Full-screen spinner so a tap during the 1–3s Apps Script round-trip never feels dead.
+function busy(on,msg){ if(msg) $("busyMsg").textContent=msg; $("busy").classList.toggle("on",!!on); }
 async function post(payload){
   const res=await fetch(LEDGER_URL,{method:"POST",body:JSON.stringify(payload)});
   const j=await res.json(); if(j.error) throw new Error(j.error); return j;
 }
 async function signIn(data){
+  busy(true,"Signing in…");
   try{
     const j=await post(Object.assign({action:"signVisitorIn"},data));
     onSite.push({entry_id:j.entry_id,type:data.type,name:data.name,company:data.company||"",host:data.host||"",sign_in_at:j.sign_in_at});
     try{ localStorage.setItem(CACHE.onsite,JSON.stringify(onSite)); }catch(_){}
     updateOnSitePill();
+    busy(false);
     done("✓","Signed in","Welcome, "+data.name.split(/\s+/)[0]+". Please sign out when you leave.");
     load();
-  }catch(err){ alert("Couldn't sign in: "+(err.message||err)+"\n\nCheck the tablet's internet connection and try again."); }
+  }catch(err){ busy(false); alert("Couldn't sign in: "+(err.message||err)+"\n\nCheck the tablet's internet connection and try again."); }
 }
 async function signOut(v){
+  busy(true,"Signing out…");
   try{
     await post({action:"signVisitorOut",entry_id:v.entry_id});
     onSite=onSite.filter(x=>x.entry_id!==v.entry_id);
     try{ localStorage.setItem(CACHE.onsite,JSON.stringify(onSite)); }catch(_){}
     updateOnSitePill();
+    busy(false);
     done("👋","Signed out","Thanks, "+v.name.split(/\s+/)[0]+". Drive safe!");
     load();
-  }catch(err){ alert("Couldn't sign out: "+(err.message||err)+"\n\nCheck the tablet's internet connection and try again."); }
+  }catch(err){ busy(false); alert("Couldn't sign out: "+(err.message||err)+"\n\nCheck the tablet's internet connection and try again."); }
 }
 function done(tick,title,msg){ $("doneTick").textContent=tick; $("doneTitle").textContent=title; $("doneMsg").textContent=msg; show("done"); setTimeout(()=>{ if(!$("s_done").classList.contains("hidden")) show("home"); }, 6000); }
 
@@ -341,6 +373,12 @@ function getSig(){
 show("home");
 load();
 setInterval(()=>{ if($("s_home").classList.contains("hidden")===false || $("s_signout").classList.contains("hidden")===false) load(); }, 60000);
+
+/* Install as a full-screen app + cache the shell (scope pinned to /visitors.html so
+   it never touches the main dashboard). Fails silently on older browsers. */
+if("serviceWorker" in navigator){
+  window.addEventListener("load",()=>{ navigator.serviceWorker.register("/visitors-sw.js",{scope:"/visitors.html"}).catch(()=>{}); });
+}
 </script>
 </body>
 </html>
