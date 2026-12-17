@@ -1,13 +1,19 @@
-// Sales history derived from Transaction_Log. A sale is a box whose Status moved
-// to "Sold" (reason "Sale", box sent Off-Site), written together with a paired
-// Current_Quantity draw (how much actually left the box) and a PO_UPDATE (which
-// PO it went to). The three rows share no correlation id, so they're matched by
-// box + a short time window around the Status→Sold anchor.
+// Sales history derived from Transaction_Log. A sale is a DRAW from a box: a
+// Current_Quantity change with reason "Sale" (old − new = how much left the box),
+// written together with a PO_UPDATE / CUSTOMER_UPDATE naming where it went. The
+// rows share no correlation id, so PO/customer are matched to the draw by box + a
+// short time window.
 //
-// Volume = the amount ACTUALLY drawn in that sale (old − new of the paired Sale
-// quantity change), NOT Original_Quantity (the case template). A box can be sold
-// several times (partial draws across POs), so each Status→Sold is its own event
-// with its own quantity and PO.
+// We anchor on the DRAW, not on Status. These are POOLS: they're drawn down
+// partially and stay Active/Sellable because there's still stock, so a sale often
+// never flips Status→Sold — and the ones that do are frequently flipped back to
+// Active by hand afterwards. Keying off the draw catches every sale regardless of
+// that Status dance. Legacy full-box sales that logged ONLY a Status→Sold flip (no
+// quantity draw) are still picked up as a fallback so history isn't lost.
+//
+// Volume = the amount ACTUALLY drawn (old − new), NOT Original_Quantity (the case
+// template). A pool is drawn many times across POs, so each draw is its own sale
+// event with its own quantity and PO.
 
 import type { InventoryItem, Transaction } from "@/lib/api";
 import { dateKey } from "@/lib/utils";
@@ -34,61 +40,82 @@ export type SaleEvent = {
 // sales yet — they surface in offSiteWithoutSale() to be corrected first.
 export function saleEvents(items: InventoryItem[], txns: Transaction[]): SaleEvent[] {
   const byQr = new Map(items.map((i) => [i.qr, i]));
-  // Per box, time-sorted: the Sale quantity draws and every PO change — so each
-  // Status→Sold can be matched to the draw/PO written alongside it.
-  const draws = new Map<string, Transaction[]>();      // Current_Quantity changes, reason "Sale"
-  const poUpd = new Map<string, Transaction[]>();       // PO_Number updates
+
+  // Per box, time-sorted PO and customer changes, so each draw inherits the PO /
+  // customer written in the same cluster. Plus Status→Sold flips — used ONLY to
+  // catch legacy full-box sales that logged no quantity draw.
+  const poUpd = new Map<string, Transaction[]>();
+  const custUpd = new Map<string, Transaction[]>();
+  const soldFlips = new Map<string, Transaction[]>();
+  const push = (m: Map<string, Transaction[]>, k: string, t: Transaction) =>
+    (m.get(k) || (m.set(k, []), m.get(k)!)).push(t);
   for (const t of txns) {
-    if (t.field === "Current_Quantity" && /sale/i.test(t.reason || "")) {
-      (draws.get(t.qr) || (draws.set(t.qr, []), draws.get(t.qr)!)).push(t);
-    } else if (t.field === "PO_Number" && t.new_value) {
-      (poUpd.get(t.qr) || (poUpd.set(t.qr, []), poUpd.get(t.qr)!)).push(t);
-    }
+    if (t.field === "PO_Number" && t.new_value) push(poUpd, t.qr, t);
+    else if (t.field === "Customer" && t.new_value) push(custUpd, t.qr, t);
+    else if (t.field === "Status" && t.new_value === "Sold") push(soldFlips, t.qr, t);
   }
   const byTime = (a: Transaction, b: Transaction) => _ms(a.timestamp) - _ms(b.timestamp);
-  draws.forEach((a) => a.sort(byTime));
   poUpd.forEach((a) => a.sort(byTime));
+  custUpd.forEach((a) => a.sort(byTime));
+  soldFlips.forEach((a) => a.sort(byTime));
+
+  // The value written for box `qr` around time T: prefer one inside the window, else
+  // the most recent one before T, else a fallback. (Never just the latest, which
+  // would mis-tag an earlier draw of a re-drawn box.)
+  const nearest = (map: Map<string, Transaction[]>, qr: string, T: number, fallback?: string | null) => {
+    let windowV = "", priorV = "";
+    for (const r of map.get(qr) || []) {
+      const rt = _ms(r.timestamp);
+      if (rt <= T) priorV = r.new_value;
+      if (Math.abs(rt - T) <= SALE_WINDOW_MS) windowV = r.new_value;
+    }
+    return windowV || priorV || fallback || "";
+  };
 
   const events: SaleEvent[] = [];
+  const drawTimes = new Map<string, number[]>();
+
+  // 1) Each Sale-reason Current_Quantity draw is a sale. Drawn amount = old − new.
+  //    This is the real signal — it fires whether or not Status ever flips to Sold.
   for (const t of txns) {
-    if (t.field !== "Status" || t.new_value !== "Sold") continue;
+    if (t.field !== "Current_Quantity" || !/sale/i.test(t.reason || "")) continue;
+    const qty = _num(t.old_value) - _num(t.new_value);
+    if (qty <= 0) continue;
     const i = byQr.get(t.qr);
     const T = _ms(t.timestamp);
-
-    // Amount actually drawn in THIS sale = old − new of the paired Sale quantity
-    // change (written just before the Status→Sold). Fallback for a full-box sale
-    // that logged no quantity change: the box's quantity as of the sale date, then
-    // the case template.
-    let qty = 0;
-    let bestDraw: Transaction | null = null;
-    for (const d of draws.get(t.qr) || []) {
-      const dt = _ms(d.timestamp);
-      if (dt <= T && T - dt <= SALE_WINDOW_MS && (!bestDraw || dt > _ms(bestDraw.timestamp))) bestDraw = d;
-    }
-    if (bestDraw) qty = _num(bestDraw.old_value) - _num(bestDraw.new_value);
-    if (qty <= 0) qty = quantityAsOf(txns, t.qr, dateKey(t.timestamp)) ?? (i?.original_quantity || 0);
-
-    // PO assigned IN this sale — the PO_UPDATE within the window, else the PO in
-    // effect at sale time, else the box's current PO. (Never just the latest PO,
-    // which would mis-tag an earlier sale of a re-sold box.)
-    let windowPo = "", priorPo = "";
-    for (const p of poUpd.get(t.qr) || []) {
-      const pt = _ms(p.timestamp);
-      if (pt <= T) priorPo = p.new_value;
-      if (Math.abs(pt - T) <= SALE_WINDOW_MS) windowPo = p.new_value;
-    }
-    const po = windowPo || priorPo || i?.po_number || "";
-
+    (drawTimes.get(t.qr) || (drawTimes.set(t.qr, []), drawTimes.get(t.qr)!)).push(T);
     events.push({
       at: t.timestamp,
       qr: t.qr,
       description: i?.description || t.qr,
       product: i?.product_type || "",
       qty,
-      po,
-      customer: i?.customer || "",
+      po: nearest(poUpd, t.qr, T, i?.po_number),
+      customer: nearest(custUpd, t.qr, T, i?.customer),
     });
   }
+
+  // 2) Legacy full-box sales logged ONLY as a Status→Sold flip (no Sale draw). Skip
+  //    any flip that sits next to a draw above, so a sale isn't counted twice.
+  for (const [qr, flips] of soldFlips) {
+    const i = byQr.get(qr);
+    for (const f of flips) {
+      const T = _ms(f.timestamp);
+      if ((drawTimes.get(qr) || []).some((dt) => Math.abs(dt - T) <= SALE_WINDOW_MS)) continue;
+      const qty = quantityAsOf(txns, qr, dateKey(f.timestamp)) ?? (i?.original_quantity || 0);
+      if (qty <= 0) continue;
+      events.push({
+        at: f.timestamp,
+        qr,
+        description: i?.description || qr,
+        product: i?.product_type || "",
+        qty,
+        po: nearest(poUpd, qr, T, i?.po_number),
+        customer: nearest(custUpd, qr, T, i?.customer),
+      });
+    }
+  }
+
   return events.sort((a, b) => (Date.parse(b.at || "") || 0) - (Date.parse(a.at || "") || 0));
 }
 
