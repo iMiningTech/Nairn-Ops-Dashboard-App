@@ -41,8 +41,8 @@ export type SaleEvent = {
 export function saleEvents(items: InventoryItem[], txns: Transaction[]): SaleEvent[] {
   const byQr = new Map(items.map((i) => [i.qr, i]));
 
-  // Per box, time-sorted PO and customer changes, so each draw inherits the PO /
-  // customer written in the same cluster. Plus Status→Sold flips — used ONLY to
+  // Per box, time-sorted PO and customer changes (a sale claims the latest of each
+  // that falls in its span — see `owned` below). Plus Status→Sold flips, used ONLY to
   // catch legacy full-box sales that logged no quantity draw.
   const poUpd = new Map<string, Transaction[]>();
   const custUpd = new Map<string, Transaction[]>();
@@ -59,20 +59,13 @@ export function saleEvents(items: InventoryItem[], txns: Transaction[]): SaleEve
   custUpd.forEach((a) => a.sort(byTime));
   soldFlips.forEach((a) => a.sort(byTime));
 
-  // The value written for box `qr` around time T: prefer one inside the window, else
-  // the most recent one before T, else a fallback. (Never just the latest, which
-  // would mis-tag an earlier draw of a re-drawn box.)
-  const nearest = (map: Map<string, Transaction[]>, qr: string, T: number, fallback?: string | null) => {
-    let windowV = "", priorV = "";
-    for (const r of map.get(qr) || []) {
-      const rt = _ms(r.timestamp);
-      if (rt <= T) priorV = r.new_value;
-      if (Math.abs(rt - T) <= SALE_WINDOW_MS) windowV = r.new_value;
-    }
-    return windowV || priorV || fallback || "";
-  };
-
-  const events: SaleEvent[] = [];
+  // Gather every sale we'll emit, as a per-box anchor (a draw, or a legacy Status→Sold
+  // flip with no draw). We need all of a box's sale times up front so each sale knows
+  // where the NEXT sale starts — that boundary is how PO/customer get scoped.
+  type Anchor = { at: string; T: number; qty: number };
+  const anchors = new Map<string, Anchor[]>();
+  const addAnchor = (qr: string, a: Anchor) =>
+    (anchors.get(qr) || (anchors.set(qr, []), anchors.get(qr)!)).push(a);
   const drawTimes = new Map<string, number[]>();
 
   // 1) Each Sale-reason Current_Quantity draw is a sale. Drawn amount = old − new.
@@ -81,18 +74,9 @@ export function saleEvents(items: InventoryItem[], txns: Transaction[]): SaleEve
     if (t.field !== "Current_Quantity" || !/sale/i.test(t.reason || "")) continue;
     const qty = _num(t.old_value) - _num(t.new_value);
     if (qty <= 0) continue;
-    const i = byQr.get(t.qr);
     const T = _ms(t.timestamp);
     (drawTimes.get(t.qr) || (drawTimes.set(t.qr, []), drawTimes.get(t.qr)!)).push(T);
-    events.push({
-      at: t.timestamp,
-      qr: t.qr,
-      description: i?.description || t.qr,
-      product: i?.product_type || "",
-      qty,
-      po: nearest(poUpd, t.qr, T, i?.po_number),
-      customer: nearest(custUpd, t.qr, T, i?.customer),
-    });
+    addAnchor(t.qr, { at: t.timestamp || "", T, qty });
   }
 
   // 2) Legacy full-box sales logged ONLY as a Status→Sold flip (no Sale draw). Skip
@@ -104,14 +88,43 @@ export function saleEvents(items: InventoryItem[], txns: Transaction[]): SaleEve
       if ((drawTimes.get(qr) || []).some((dt) => Math.abs(dt - T) <= SALE_WINDOW_MS)) continue;
       const qty = quantityAsOf(txns, qr, dateKey(f.timestamp)) ?? (i?.original_quantity || 0);
       if (qty <= 0) continue;
+      addAnchor(qr, { at: f.timestamp || "", T, qty });
+    }
+  }
+
+  // Per box, the sorted times of the sales we're emitting — so each sale can find the
+  // next one and claim the span [this sale, next sale) as its own.
+  const saleTimes = new Map<string, number[]>();
+  anchors.forEach((a, qr) => saleTimes.set(qr, a.map((x) => x.T).sort((p, q) => p - q)));
+  const nextSaleTime = (qr: string, T: number) => {
+    let n = Infinity;
+    for (const st of saleTimes.get(qr) || []) if (st > T && st < n) n = st;
+    return n;
+  };
+  // The PO/customer a sale owns = the LATEST update before the next sale starts, so a
+  // correction made after the sale (e.g. a customer amendment, logged minutes later
+  // with no newer sale in between) is honoured — while a genuinely different value set
+  // by a later sale of a re-sold box is NOT bled backwards. Falls back to the box's
+  // current value when no update was ever logged. (`map` arrays are time-sorted.)
+  const owned = (map: Map<string, Transaction[]>, qr: string, nextT: number, fallback?: string | null) => {
+    let v = "";
+    for (const r of map.get(qr) || []) if (_ms(r.timestamp) < nextT) v = r.new_value;
+    return v || fallback || "";
+  };
+
+  const events: SaleEvent[] = [];
+  for (const [qr, list] of anchors) {
+    const i = byQr.get(qr);
+    for (const a of list) {
+      const nextT = nextSaleTime(qr, a.T);
       events.push({
-        at: f.timestamp,
+        at: a.at,
         qr,
         description: i?.description || qr,
         product: i?.product_type || "",
-        qty,
-        po: nearest(poUpd, qr, T, i?.po_number),
-        customer: nearest(custUpd, qr, T, i?.customer),
+        qty: a.qty,
+        po: owned(poUpd, qr, nextT, i?.po_number),
+        customer: owned(custUpd, qr, nextT, i?.customer),
       });
     }
   }
