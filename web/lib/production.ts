@@ -293,7 +293,7 @@ export const RAW_MATERIAL_ROOMS: readonly string[] = [...SITE_ROOMS.flatMap((r) 
 // its `aliases` so both Sea Can 4 and Sea Can 5 stock land in "Sea Can 4/5".
 export const RAW_LOCATION_ALIASES: Record<string, string> = { "Sea Can 4": "Sea Can 4/5", "Sea Can 5": "Sea Can 4/5" };
 
-export type MatrixRow = { description: string; packaging_class?: string; cells: Record<string, number>; total: number; family: string | null };
+export type MatrixRow = { description: string; packaging_class?: string; financial_no: string; cells: Record<string, number>; total: number; family: string | null };
 // Display/sort order for finished-good product families.
 const FAMILY_ORDER = ["MS DUAL", "QS", "SILVER", "TITANIUM"];
 export type MatrixResult = {
@@ -349,7 +349,7 @@ export function inventoryMatrix(items: InventoryItem[], finishedGoods: boolean, 
   // Finished goods split each description by DG packaging class, so e.g. 1.4S and
   // 1.1B of the same variant are separate lines and never share a total. Raw
   // materials merge on description, except the multi-maker split above.
-  type Group = { description: string; packaging_class: string; family: string | null; cells: Map<string, number> };
+  type Group = { description: string; packaging_class: string; family: string | null; cells: Map<string, number>; fins: Set<string> };
   const byKey = new Map<string, Group>();
   const colTotal = new Map<string, number>();
   for (const i of sel) {
@@ -361,7 +361,8 @@ export function inventoryMatrix(items: InventoryItem[], finishedGoods: boolean, 
     const display = part ? `${desc} — ${part}` : desc;
     const key = finishedGoods ? `${desc}|||${cls}` : (part ? `${desc}|||${part}` : desc);
     let g = byKey.get(key);
-    if (!g) { g = { description: display, packaging_class: cls, family: finishedGoods ? prodFamily(i) : null, cells: new Map() }; byKey.set(key, g); }
+    if (!g) { g = { description: display, packaging_class: cls, family: finishedGoods ? prodFamily(i) : null, cells: new Map(), fins: new Set() }; byKey.set(key, g); }
+    if (i.financial_no.trim()) g.fins.add(i.financial_no.trim());
     g.cells.set(room, (g.cells.get(room) || 0) + i.current_quantity);
     colTotal.set(room, (colTotal.get(room) || 0) + i.current_quantity);
   }
@@ -372,7 +373,7 @@ export function inventoryMatrix(items: InventoryItem[], finishedGoods: boolean, 
     const cells: Record<string, number> = {};
     let total = 0;
     for (const loc of locations) { const q = g.cells.get(loc) || 0; cells[loc] = q; total += q; }
-    return { description: g.description, packaging_class: g.packaging_class || undefined, cells, total, family: g.family };
+    return { description: g.description, packaging_class: g.packaging_class || undefined, financial_no: Array.from(g.fins).sort().join(", "), cells, total, family: g.family };
   }).filter((r) => r.total !== 0);
 
   // Finished goods: group by product family (in FAMILY_ORDER), then description,

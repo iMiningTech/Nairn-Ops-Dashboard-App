@@ -59,12 +59,15 @@ function mdTable(headers: string[], rows: (string | number)[][], align?: ("l" | 
 
 function matrixTable(m: MatrixResult): string {
   if (!m.rows.length) return "_No stock._\n";
-  const headers = ["Description", ...m.locations, "Total"];
-  const align = headers.map((_, i) => (i === 0 ? "l" : "r")) as ("l" | "r")[];
+  // Financial no. is included so the finance system can see which descriptions
+  // already carry a number and which don't yet ("—"). A description can hold more
+  // than one number; they're all shown, comma-separated.
+  const headers = ["Description", "Financial no.", ...m.locations, "Total"];
+  const align = headers.map((_, i) => (i <= 1 ? "l" : "r")) as ("l" | "r")[];
   const rows: (string | number)[][] = m.rows.map((r) => [
-    r.description, ...m.locations.map((l) => (r.cells[l] ? nf(r.cells[l]) : "—")), nf(r.total),
+    r.description, r.financial_no || "—", ...m.locations.map((l) => (r.cells[l] ? nf(r.cells[l]) : "—")), nf(r.total),
   ]);
-  rows.push(["**Total on site**", ...m.locations.map((l) => `**${nf(m.colTotals[l])}**`), `**${nf(m.grandTotal)}**`]);
+  rows.push(["**Total on site**", "", ...m.locations.map((l) => `**${nf(m.colTotals[l])}**`), `**${nf(m.grandTotal)}**`]);
   return mdTable(headers, rows, align);
 }
 
